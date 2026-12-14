@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,7 +47,36 @@ func exePath() string {
 }
 
 func (a *App) accountOK() bool {
+	if a.tabManager != nil {
+		return a.accountID() > 0
+	}
 	return a.AccountStatus().LoggedIn
+}
+
+func (a *App) networkPlaceScope() string {
+	if a.tabManager == nil {
+		return ""
+	}
+	return storagePlaceScope(a.tabAccount, a.cli.ServerKey())
+}
+
+func (a *App) legacyPlaceOwner() bool {
+	if a.tabManager == nil {
+		return false
+	}
+	key := a.cli.ServerKey()
+	a.tabManager.mu.Lock()
+	defer a.tabManager.mu.Unlock()
+	return key == a.tabManager.legacyKey
+}
+
+func (a *App) placeStorageName() string {
+	key := a.cli.ServerKey()
+	name := a.cli.ServerName(key)
+	if name == key {
+		return a.cli.Config().Host
+	}
+	return name
 }
 
 func shareIDs(shares []proto.Share) []string {
@@ -61,13 +91,13 @@ func shareIDs(shares []proto.Share) []string {
 
 func (a *App) migratePlaces(shares []proto.Share) {
 	cfg := a.cli.Config()
-	if cfg.EnsurePlacesMigrated(shareIDs(shares)) {
-		_ = pmclient.SaveConfig(cfg)
+	if !cfg.PlacesMigrated {
+		_ = a.cli.UpdateConfig(func(c *pmclient.Config) { c.EnsurePlacesMigrated(shareIDs(shares)) })
 	}
 }
 
 func (a *App) listSharesSoft() []proto.Share {
-	shares, err := a.cli.Shares()
+	shares, err := a.placeBackend().Shares(a.workerContext())
 	if err != nil {
 		return nil
 	}
@@ -131,32 +161,65 @@ func (a *App) SetShareNetworkPlace(shareID string, on bool) (PlaceStatus, error)
 	if shareID == "" {
 		return PlaceStatus{LoggedIn: true}, fmt.Errorf("没有指定共享")
 	}
-	cfg := a.cli.Config()
-	cfg.SetPlaceOn(shareID, on)
-	if err := pmclient.SaveConfig(cfg); err != nil {
+	if err := a.cli.UpdateConfig(func(c *pmclient.Config) { c.SetPlaceOn(shareID, on) }); err != nil {
 		return PlaceStatus{}, err
 	}
 	return a.SyncPlaces()
 }
 
-// ClearPlaces 未登录或不允许时删掉此电脑上的 XT 入口。
+// ClearPlaces removes the entries managed by this tab, or all when logging out of the app.
 func (a *App) ClearPlaces() {
+	a.placeOps.Lock()
+	defer a.placeOps.Unlock()
+	a.clearPlacesLocked()
+}
+
+func (a *App) clearPlacesLocked() {
+	if a.tabManager == nil {
+		_ = winplace.RemoveOurs()
+	} else if scope := a.networkPlaceScope(); scope != "" {
+		_ = winplace.RemoveScoped(scope)
+	}
 	a.stopPlaceServer()
-	_ = winplace.RemoveOurs()
 }
 
 // SyncPlaces 连接成功后把已勾选的共享加到此电脑。未登录只清入口。
 func (a *App) SyncPlaces() (PlaceStatus, error) {
+	a.placeOps.Lock()
+	defer a.placeOps.Unlock()
+	ctx := a.workerContext()
+	if a.tabManager != nil {
+		if ready := a.tabManager.app.placeBootstrap; ready != nil {
+			select {
+			case <-ready:
+			case <-ctx.Done():
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return PlaceStatus{}, err
+	}
 	if !a.accountOK() {
-		a.ClearPlaces()
+		a.clearPlacesLocked()
 		return a.placeStatus(nil, false, placeNeedLoginMsg(false), ""), nil
 	}
-	shares, err := a.cli.Shares()
+	backend := a.placeBackend()
+	shares, err := backend.Shares(ctx)
 	if err != nil {
-		a.ParkPlaces()
-		return a.placeStatus(nil, false, "", err.Error()), err
+		// A transient website or network error must not tear down Explorer's
+		// active reads or remove its range leases. Every new cloud read still
+		// checks the current account and asks the website for authorization.
+		a.placeMu.Lock()
+		sameMount := a.placeSrv != nil && a.placeScope == a.networkPlaceScope()
+		a.placeMu.Unlock()
+		keep := sameMount && a.accountOK() && ctx.Err() == nil && !errors.Is(err, os.ErrPermission) && !scanCloudAccessDenied(err) && (backend.cloudOnly() || pmclient.IsUnreachable(err))
+		if !keep {
+			a.parkPlacesLocked()
+		}
+		return a.placeStatus(nil, keep, "", err.Error()), err
 	}
 	a.migratePlaces(shares)
+	scope := a.networkPlaceScope()
 
 	places := make([]winplace.Place, 0, len(shares))
 	for _, s := range shares {
@@ -166,14 +229,14 @@ func (a *App) SyncPlaces() (PlaceStatus, error) {
 		places = append(places, winplace.Place{ID: s.ID, Name: s.Name})
 	}
 	if len(places) == 0 {
-		a.stopPlaceServer()
-		if err := winplace.Sync(nil, 0, exePath()); err != nil {
+		if err := a.writeNetworkPlaces(scope, nil, 0); err != nil {
 			return a.placeStatus(shares, false, placeEmptyMsg(), "写网络位置失败："+err.Error()), err
 		}
+		a.stopPlaceServer()
 		return a.placeStatus(shares, false, placeEmptyMsg(), a.placeWarning()), nil
 	}
-	if err := a.ensurePlaceServer(); err != nil {
-		a.ParkPlaces()
+	if err := a.ensurePlaceServer(scope); err != nil {
+		a.parkPlacesLocked()
 		return a.placeStatus(shares, false, "", "无法在本机开放文件夹入口："+err.Error()), err
 	}
 	a.placeMu.Lock()
@@ -183,12 +246,16 @@ func (a *App) SyncPlaces() (PlaceStatus, error) {
 	}
 	a.placeMu.Unlock()
 
-	if err := probePlacePort(port); err != nil {
-		a.ParkPlaces()
+	if err := probePlacePort(port, scope); err != nil {
+		a.parkPlacesLocked()
 		return a.placeStatus(shares, false, "", "本机文件夹入口未就绪："+err.Error()+"，已改回占位目录"), err
 	}
 
-	if err := winplace.Sync(places, port, exePath()); err != nil {
+	if err := a.workerContext().Err(); err != nil {
+		a.parkPlacesLocked()
+		return PlaceStatus{}, err
+	}
+	if err := a.writeNetworkPlaces(scope, places, port); err != nil {
 		st := a.placeStatus(shares, true, "", "写网络位置失败："+err.Error())
 		return st, err
 	}
@@ -197,10 +264,36 @@ func (a *App) SyncPlaces() (PlaceStatus, error) {
 	return a.placeStatus(shares, true, msg, warn), nil
 }
 
-// ParkPlaces 入口留在此电脑，改指向「请先打开用户端」。
+func (a *App) writeNetworkPlaces(scope string, places []winplace.Place, port int) error {
+	if a.tabManager == nil {
+		return winplace.Sync(places, port, exePath())
+	}
+	if scope == "" {
+		return fmt.Errorf("无法识别这台储存端的网络位置")
+	}
+	if err := winplace.SyncScoped(scope, a.placeStorageName(), places, port, exePath()); err != nil {
+		return err
+	}
+	if a.legacyPlaceOwner() {
+		return winplace.RemoveLegacy()
+	}
+	return nil
+}
+
+// ParkPlaces leaves this storage's shortcuts in This PC with an offline destination.
 func (a *App) ParkPlaces() {
+	a.placeOps.Lock()
+	defer a.placeOps.Unlock()
+	a.parkPlacesLocked()
+}
+
+func (a *App) parkPlacesLocked() {
+	if a.tabManager == nil {
+		_ = winplace.ParkAll(exePath())
+	} else if scope := a.networkPlaceScope(); scope != "" {
+		_ = winplace.ParkScoped(scope, exePath())
+	}
 	a.stopPlaceServer()
-	_ = winplace.ParkAll(exePath())
 }
 
 // OpenThisPC 打开此电脑，方便用户看到网络位置。
@@ -208,24 +301,35 @@ func (a *App) OpenThisPC() error {
 	return winplace.OpenThisPC()
 }
 
-func (a *App) ensurePlaceServer() error {
+func (a *App) ensurePlaceServer(scope string) error {
 	a.placeMu.Lock()
-	defer a.placeMu.Unlock()
-	if a.placeSrv != nil {
-		return nil
+	previous, oldScope := a.placeSrv, a.placeScope
+	a.placeMu.Unlock()
+	if previous != nil {
+		if oldScope == scope {
+			return nil
+		}
+		_ = winplace.ParkScoped(oldScope, exePath())
+		a.stopPlaceServer()
 	}
-	srv, err := placefs.Start(placeAPI{c: a.cli})
+	prefix := ""
+	if scope != "" {
+		prefix = "/" + winplace.ScopePath(scope)
+	}
+	srv, err := placefs.StartScoped(a.placeBackend(), prefix)
 	if err != nil {
 		return err
 	}
-	a.placeSrv = srv
+	a.placeMu.Lock()
+	a.placeSrv, a.placeScope = srv, scope
+	a.placeMu.Unlock()
 	return nil
 }
 
 func (a *App) stopPlaceServer() {
 	a.placeMu.Lock()
 	srv := a.placeSrv
-	a.placeSrv = nil
+	a.placeSrv, a.placeScope = nil, ""
 	a.placeMu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
@@ -265,6 +369,12 @@ func joinWarn(parts []string) string {
 }
 
 func (a *App) shutdown(_ context.Context) {
+	if a.tabs != nil {
+		a.tabs.shutdown()
+	}
+	if a.scanSync != nil && a.scanSync.stop != nil {
+		a.scanSync.stop()
+	}
 	clearPreviewCache()
 	a.UnlockDriveAll()
 	if a.drive != nil {
@@ -276,13 +386,17 @@ func (a *App) shutdown(_ context.Context) {
 	}
 }
 
-func probePlacePort(port int) error {
+func probePlacePort(port int, scope string) error {
 	if port <= 0 {
 		return fmt.Errorf("端口无效")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "PROPFIND", fmt.Sprintf("http://127.0.0.1:%d/", port), nil)
+	root := fmt.Sprintf("http://127.0.0.1:%d/", port)
+	if scope != "" {
+		root += winplace.ScopePath(scope) + "/"
+	}
+	req, err := http.NewRequestWithContext(ctx, "PROPFIND", root, nil)
 	if err != nil {
 		return err
 	}
@@ -292,7 +406,7 @@ func probePlacePort(port int) error {
 		return fmt.Errorf("本机入口无响应")
 	}
 	resp.Body.Close()
-	if resp.StatusCode >= 500 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("本机入口返回 HTTP %d", resp.StatusCode)
 	}
 	return nil
@@ -305,8 +419,8 @@ func placeListCtx() (context.Context, context.CancelFunc) {
 // placeAPI 把 pmclient 接到 placefs.Backend。
 type placeAPI struct{ c *pmclient.Client }
 
-func (b placeAPI) Shares() ([]proto.Share, error) {
-	ctx, cancel := placeListCtx()
+func (b placeAPI) Shares(ctx context.Context) ([]proto.Share, error) {
+	ctx, cancel := context.WithTimeout(ctx, placeListTimeout)
 	defer cancel()
 	return b.c.SharesCtx(ctx)
 }
@@ -335,10 +449,10 @@ func (b placeAPI) OpenDownloadAt(ctx context.Context, fileID string, offset int6
 	return b.c.OpenDownloadAt(ctx, fileID, offset)
 }
 
-func (b placeAPI) ScanList(shareID, rel string) ([]proto.ScanEntry, error) {
-	ctx, cancel := placeListCtx()
+func (b placeAPI) ScanList(ctx context.Context, shareID, rel string) ([]proto.ScanEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, placeListTimeout)
 	defer cancel()
-	return b.c.ScanListCtx(ctx, shareID, rel)
+	return b.c.ScanListMetadataCtx(ctx, shareID, rel)
 }
 
 func (b placeAPI) ScanMkdir(shareID, rel, name string) error {

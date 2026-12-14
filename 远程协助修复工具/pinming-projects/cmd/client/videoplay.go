@@ -25,6 +25,8 @@ type videoHub struct {
 
 	mu     sync.Mutex
 	ln     net.Listener
+	server *http.Server
+	closed bool
 	addr   string
 	http   *http.Client
 	tokens map[string]videoTicket
@@ -50,6 +52,9 @@ func newVideoHub(base, secret func() string, ok func() bool, rt http.RoundTrippe
 func (h *videoHub) ensure() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closed {
+		return fmt.Errorf("储存端连接已关闭")
+	}
 	if h.ln != nil {
 		return nil
 	}
@@ -61,8 +66,23 @@ func (h *videoHub) ensure() error {
 	h.addr = ln.Addr().String()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v/", h.serve)
-	go http.Serve(ln, mux)
+	h.server = &http.Server{Handler: mux}
+	go h.server.Serve(ln)
 	return nil
+}
+
+func (h *videoHub) close() {
+	h.mu.Lock()
+	h.closed = true
+	clear(h.tokens)
+	server, listener := h.server, h.ln
+	h.mu.Unlock()
+	if server != nil {
+		_ = server.Close()
+	}
+	if listener != nil {
+		_ = listener.Close()
+	}
 }
 
 func (h *videoHub) url(fileID, drivePath, name string) (string, error) {
@@ -77,6 +97,9 @@ func (h *videoHub) url(fileID, drivePath, name string) (string, error) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closed {
+		return "", fmt.Errorf("储存端连接已关闭")
+	}
 	key := fileID + "\x1f" + drivePath
 	tok := ""
 	for id, t := range h.tokens {

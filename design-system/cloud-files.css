@@ -1,0 +1,124 @@
+/* 用户中心「云端文件」（/user/cloud-files）：左栏储存端与共享，右侧全宽文件列表，点「查看」弹窗预览。
+   颜色取用户中心的变量（user-v2.css）。页面内容由 public/js/cloud-files.js 生成。 */
+html.cf-lock { overflow: hidden; }
+
+.cf-split { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: start; }
+.cf-side { position: sticky; top: 24px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.cf-lab { font-size: 12px; color: var(--u-muted); }
+.cf-side .u-select { height: 40px; padding: 0 10px; font-size: 13px; }
+.cf-side-meta { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--u-muted); }
+.cf-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--u-faint); margin-right: 6px; vertical-align: middle; }
+.cf-dot.on { background: var(--u-accent); box-shadow: 0 0 0 3px var(--u-accent-soft); }
+.cf-dot.off { background: var(--u-bad-ink); }
+.cf-quota-bar { height: 6px; border-radius: 999px; background: var(--u-track); overflow: hidden; }
+.cf-quota-bar i { display: block; height: 100%; width: 0; background: var(--u-accent); border-radius: 999px; transition: width .3s; }
+.cf-note { padding: 10px 12px; border-radius: 8px; background: var(--u-warn-soft); color: var(--u-warn-ink); font-size: 13px; line-height: 1.5; }
+.cf-note.bad { background: var(--u-bad-soft); color: var(--u-bad-ink); }
+.cf-nav { display: flex; flex-direction: column; gap: 2px; }
+.cf-nav-label { padding: 8px 10px 4px; font-size: 12px; color: var(--u-muted); }
+.cf-li { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid transparent; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cf-li:hover { background: var(--u-mute-soft); }
+.cf-li.is-on { background: var(--u-accent-soft); border-color: var(--u-accent); color: var(--u-accent-ink); font-weight: 600; }
+.cf-li .bi { color: var(--u-muted); flex: none; }
+.cf-li.is-on .bi { color: inherit; }
+.cf-li span:first-of-type { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-li[disabled] { color: var(--u-faint); cursor: default; }
+.cf-li[disabled]:hover { background: none; }
+.cf-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 500; background: var(--u-warn-soft); color: var(--u-warn-ink); white-space: nowrap; }
+
+.cf-main { min-width: 0; }
+.cf-toolbar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding: 14px 18px 0; }
+.cf-toolbar .u-select { height: 36px; width: auto; max-width: 100%; padding: 0 10px; font-size: 13px; }
+.cf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cf-chip { height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--u-field); background: var(--u-card); color: var(--u-ink-2); font: inherit; font-size: 13px; cursor: pointer; }
+.cf-chip:hover { border-color: var(--u-accent); color: var(--u-accent); }
+.cf-chip.is-on { border-color: var(--u-accent); background: var(--u-accent-soft); color: var(--u-accent-ink); font-weight: 600; }
+.cf-search { position: relative; margin-left: auto; }
+.cf-search .bi { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--u-faint); }
+.cf-search .u-input { height: 36px; width: 220px; padding-left: 32px; font-size: 13px; }
+/* 面包屑一行：左边路径，最右边是当前文件夹的「打包下载」（进了文件夹才出现） */
+.cf-crumb-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 10px 18px; border-bottom: 1px solid var(--u-line-soft); }
+.cf-crumb { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; flex: 1 1 240px; min-width: 0; font-size: 13px; color: var(--u-muted); }
+.cf-zip { flex: none; margin-left: auto; }
+.cf-zip-line { padding: 8px 18px 0; font-size: 13px; color: var(--u-bad-ink); }
+.cf-crumb button { background: none; border: 0; padding: 0; color: var(--u-accent); font: inherit; cursor: pointer; }
+.cf-crumb button:hover { text-decoration: underline; }
+.cf-crumb .bi { font-size: 11px; color: var(--u-faint); }
+.cf-crumb .cur { color: var(--u-ink); font-weight: 500; }
+/* 首次同步中的扫描共享：列表上方说明只显示已同步到的部分；新版储存端报了总数时带进度条 */
+.cf-sync-note { display: flex; flex-direction: column; gap: 6px; margin: 10px 18px 0; padding: 10px 12px; border-radius: 8px; background: var(--u-warn-soft); color: var(--u-warn-ink); font-size: 13px; line-height: 1.5; }
+.cf-sync-hint { font-size: 12px; opacity: .85; }
+.cf-sync-bar { height: 6px; border-radius: 999px; background: rgb(0 0 0 / .08); overflow: hidden; }
+.cf-sync-bar i { display: block; height: 100%; width: 0; border-radius: 999px; background: currentColor; transition: width .3s; }
+
+.cf-list-wrap { min-height: 240px; }
+/* 固定布局：名称列拿剩余宽度，长文件名才会出省略号；自动布局下名称列的最小宽度是整段不换行的文字，表格会撑破页面 */
+.cf-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.cf-table th { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--u-line-soft); color: var(--u-muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.cf-table td { padding: 8px 12px; border-bottom: 1px solid var(--u-line-soft); font-size: 14px; vertical-align: middle; }
+.cf-table tbody tr:hover td { background: var(--u-accent-wash); }
+.cf-c-name { width: 100%; }
+/* 固定布局下列宽 = 这里的 width + 单元格内边距，要装得下最长的内容（等宽数字的时间 "2026-12-02 21:01" 约 160px） */
+.cf-c-size { width: 76px; text-align: right; font-family: var(--u-mono); white-space: nowrap; }
+.cf-c-time { width: 166px; font-family: var(--u-mono); white-space: nowrap; }
+.cf-c-state { width: 72px; white-space: nowrap; }
+.cf-c-acts { width: 140px; text-align: right; white-space: nowrap; }
+.cf-c-size, .cf-c-time, .cf-c-state { color: var(--u-ink-2); font-size: 13px; }
+.cf-name { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%; background: none; border: 0; padding: 2px 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cf-name:hover span { color: var(--u-accent); text-decoration: underline; }
+.cf-name .bi { font-size: 18px; color: var(--u-muted); flex: none; }
+.cf-name .bi.dir { color: var(--u-warn); }
+.cf-name .bi.img { color: var(--u-accent); }
+.cf-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-row.is-dir .cf-name span { color: var(--u-accent-ink); font-weight: 500; }
+.cf-up .cf-name { color: var(--u-muted); font-size: 13px; }
+.cf-state { font-size: 12px; }
+.cf-state.pend { color: var(--u-warn-ink); }
+.cf-state.mir { color: var(--u-accent-ink); }
+.cf-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--u-field); background: var(--u-card); color: var(--u-ink-2); font: inherit; font-size: 12px; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.cf-btn:hover { border-color: var(--u-accent); color: var(--u-accent); }
+.cf-btn.pri { background: var(--u-accent); border-color: var(--u-accent); color: #fff; }
+.cf-btn.pri:hover { color: #fff; filter: brightness(1.08); }
+.cf-btn + .cf-btn { margin-left: 6px; }
+
+.cf-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 40px 20px; text-align: center; color: var(--u-muted); }
+.cf-empty[hidden] { display: none; }
+.cf-empty .bi { font-size: 32px; color: var(--u-faint); }
+.cf-empty b { color: var(--u-ink); font-size: 15px; font-weight: 500; }
+.cf-empty .u-btn { margin-top: 8px; }
+.cf-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 18px 14px; font-size: 12px; }
+
+.cf-modal { position: fixed; inset: 0; z-index: 1500; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgb(10 16 14 / .72); }
+.cf-modal[hidden] { display: none; }
+.cf-modal-box { width: min(1400px, 100%); height: 90vh; display: flex; flex-direction: column; overflow: hidden; background: var(--u-card); border-radius: var(--u-radius); box-shadow: 0 24px 64px rgb(0 0 0 / .35); }
+.cf-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--u-line); }
+.cf-modal-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cf-modal-title b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-modal-title span { font-size: 12px; color: var(--u-muted); }
+.cf-modal-acts { display: flex; gap: 6px; flex: none; }
+.cf-modal-acts .u-btn[hidden] { display: none; }
+.cf-modal-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; background: var(--u-bg); }
+.cf-media { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-height: 0; }
+.cf-media img, .cf-media video { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+.cf-media iframe { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+.cf-media audio { width: min(640px, 90%); }
+.cf-modal-body pre { align-self: stretch; width: 100%; box-sizing: border-box; margin: 0; padding: 20px 24px; color: var(--u-ink); background: var(--u-card); font-family: var(--u-mono); font-size: 13px; line-height: 1.6; text-align: left; white-space: pre-wrap; word-break: break-all; }
+.cf-nopreview { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--u-muted); text-align: center; padding: 24px; }
+.cf-nopreview .bi { font-size: 56px; color: var(--u-faint); }
+.cf-nopreview b { color: var(--u-ink); font-weight: 500; }
+/* 上面的 display 规则会盖掉浏览器对 hidden 属性的默认样式（加载中的提示、还没加载出来的图片和视频、没到用时机的按钮） */
+.cf-root [hidden], .cf-modal [hidden] { display: none !important; }
+
+@media (max-width: 960px) {
+    .cf-split { grid-template-columns: minmax(0, 1fr); }
+    .cf-side { position: static; }
+    .cf-nav { flex-direction: row; flex-wrap: wrap; }
+    .cf-nav-label { width: 100%; padding-left: 0; }
+    .cf-li { width: auto; max-width: 100%; }
+    .cf-search { width: 100%; margin-left: 0; }
+    .cf-search .u-input { width: 100%; }
+    .cf-table .cf-c-time, .cf-table .cf-c-state { display: none; }
+    .cf-modal { padding: 0; }
+    .cf-modal-box { height: 100vh; border-radius: 0; }
+    .cf-modal-head { flex-wrap: wrap; }
+}

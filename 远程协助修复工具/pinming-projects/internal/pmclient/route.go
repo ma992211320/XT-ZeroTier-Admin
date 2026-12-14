@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -58,24 +59,76 @@ type lanRoute struct {
 
 func (c *Client) newTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	if c.session != nil {
+		t.Proxy = nil
+	}
 	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		probe := probeFromContext(ctx)
 		if lan := c.lanFor(addr); lan != "" {
 			lctx, cancel := context.WithTimeout(ctx, lanDialWait)
-			conn, err := d.DialContext(lctx, network, lan)
+			conn, err := c.dialStorage(lctx, d, network, lan, "lan", probe)
 			cancel()
 			if err == nil {
 				return conn, nil
 			}
 			c.dropLAN("局域网连不上（" + err.Error() + "），改走 ZeroTier")
 		}
-		return d.DialContext(ctx, network, addr)
+		route := "zt"
+		if probe != nil && !strings.EqualFold(probe.report.Target, addr) {
+			route = "proxy_or_other"
+		}
+		if c.session != nil && addr == net.JoinHostPort(c.cfg.Host, strconv.Itoa(c.cfg.Port)) {
+			return c.dialStorageAlternatives(ctx, d, network, addr, probe)
+		}
+		return c.dialStorage(ctx, d, network, addr, route, probe)
 	}
 	return t
 }
 
+// Storage identity probes must not trigger the business request's HTTP trace.
+type storageProofContext struct{ context.Context }
+
+func (storageProofContext) Value(any) any { return nil }
+
+func (c *Client) dialStorage(ctx context.Context, d *net.Dialer, network, address, route string, probe *ConnectionProbe) (net.Conn, error) {
+	if ctx.Value(authenticatedStorageRequest{}) != nil {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		proofCtx, release := c.bindSessionContext(ctx)
+		defer release()
+		// A new socket can land on a reassigned address, including an
+		// immediate fallback from an unreachable LAN endpoint.
+		if err := c.verifyStorageAddress(storageProofContext{proofCtx}, host, c.cfg.Port); err != nil {
+			return nil, err
+		}
+	}
+	return dialConnectionProbe(ctx, d, network, address, route, probe)
+}
+
+func dialConnectionProbe(ctx context.Context, dialer *net.Dialer, network, address, route string, probe *ConnectionProbe) (net.Conn, error) {
+	if probe == nil {
+		return dialer.DialContext(ctx, network, address)
+	}
+	safeAddress := safeProbeAddress(address)
+	probe.add(probeEvent{Stage: "dial_start", Route: route, Address: safeAddress})
+	conn, err := dialer.DialContext(ctx, network, address)
+	if conn != nil {
+		safeAddress = safeProbeAddress(conn.RemoteAddr().String())
+	}
+	probe.add(probeEvent{Stage: "dial_done", Route: route, Address: safeAddress, Cause: safeProbeError(err)})
+	return conn, err
+}
+
 // Transport 用户端访问储存端都应走这个，才能自动用上局域网直连。
-func (c *Client) Transport() http.RoundTripper { return c.transport }
+func (c *Client) Transport() http.RoundTripper {
+	if c.session != nil {
+		return sessionTransport{client: c}
+	}
+	return c.transport
+}
 
 // lanFor 拨的是主地址且局域网已验过时，返回局域网地址。
 func (c *Client) lanFor(addr string) string {
@@ -98,6 +151,9 @@ func (c *Client) setLAN(host, why string) {
 	c.route.checkedAt = time.Now()
 	c.route.mu.Unlock()
 	if changed {
+		if c.session != nil {
+			c.session.verified.Store(false)
+		}
 		// 空闲长连接还连着旧线路，关掉让后面的请求按新线路拨
 		c.transport.CloseIdleConnections()
 		log.Printf("储存端线路: %s", why)
@@ -120,6 +176,15 @@ func (c *Client) Route() (mode, host string) {
 	if c.route.host != "" {
 		return "lan", c.route.host
 	}
+	if c.session != nil {
+		c.session.routeMu.Lock()
+		defer c.session.routeMu.Unlock()
+		if hot := c.session.hot; hot != nil {
+			if active := hot.active.Load(); active != nil {
+				return "zt", active.host
+			}
+		}
+	}
 	return "zt", c.cfg.Host
 }
 
@@ -130,16 +195,22 @@ func (c *Client) RefreshRoute(ctx context.Context, advertised []string, force bo
 	if !c.Configured() || c.cfg.Secret == "" || c.cfg.DeviceID == "" {
 		return
 	}
+	ctx, release := c.bindSessionContext(ctx)
+	defer release()
 	key := c.ServerKey()
 	c.cfgMu.Lock()
+	dirty := false
 	if advertised == nil {
 		advertised = append([]string(nil), c.cfg.LANAddrs...)
 	} else if !sameStrings(advertised, c.cfg.LANAddrs) {
 		// 记下来：下次 ZeroTier 没起来时还能直接试局域网
 		c.cfg.LANAddrs = append([]string(nil), advertised...)
-		_ = SaveConfig(c.cfg)
+		dirty = true
 	}
 	c.cfgMu.Unlock()
+	if dirty {
+		_ = c.SaveConfig()
+	}
 	adv := joinKey(advertised)
 	c.route.mu.RLock()
 	fresh := time.Since(c.route.checkedAt) < routeRecheck && c.route.lastAdv == adv
@@ -215,6 +286,9 @@ func (c *Client) pickFastest(ctx context.Context, lans []string) (string, string
 func (c *Client) measure(ctx context.Context, ip string) float64 {
 	ctx, cancel := context.WithTimeout(ctx, speedTimeout)
 	defer cancel()
+	if err := c.verifyStorageAddress(ctx, ip, c.cfg.Port); err != nil {
+		return 0
+	}
 	u := "http://" + net.JoinHostPort(ip, strconv.Itoa(c.cfg.Port)) +
 		"/api/route/speed?bytes=" + strconv.Itoa(speedBytes)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -223,7 +297,12 @@ func (c *Client) measure(ctx context.Context, ip string) float64 {
 	}
 	req.Header.Set("Authorization", "Bearer "+c.cfg.Secret)
 	start := time.Now()
-	resp, err := (&http.Client{}).Do(req)
+	hc := &http.Client{}
+	if c.session != nil {
+		hc = directStorageHTTP(0)
+		defer hc.CloseIdleConnections()
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return 0
 	}
@@ -264,10 +343,18 @@ func (c *Client) proveLAN(ctx context.Context, ip string) error {
 	nonce := hex.EncodeToString(nb)
 	ctx, cancel := context.WithTimeout(ctx, routeProveTTL)
 	defer cancel()
+	if err := c.verifyStorageAddress(ctx, ip, c.cfg.Port); err != nil {
+		return err
+	}
 	base := "http://" + net.JoinHostPort(ip, strconv.Itoa(c.cfg.Port))
 	var out proto.RouteProveResp
 	// 直接拨这个 IP，不经主地址映射；也不带令牌
-	err := postJSON(ctx, &http.Client{}, base+"/api/route/prove",
+	hc := &http.Client{}
+	if c.session != nil {
+		hc = directStorageHTTP(0)
+		defer hc.CloseIdleConnections()
+	}
+	err := postJSON(ctx, hc, base+"/api/route/prove",
 		proto.RouteProveReq{DeviceID: c.cfg.DeviceID, Nonce: nonce}, &out)
 	if err != nil {
 		return err

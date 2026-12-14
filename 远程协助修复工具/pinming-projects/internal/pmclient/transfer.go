@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"pinming-projects/internal/proto"
@@ -26,6 +27,7 @@ import (
 // Progress 一次传输的进度。
 type Progress struct {
 	ID        string  `json:"id"`
+	Server    string  `json:"server,omitempty"`
 	Name      string  `json:"name"`
 	Kind      string  `json:"kind"` // upload / download
 	Total     int64   `json:"total"`
@@ -93,7 +95,11 @@ func (c *Client) UploadFile(ctx context.Context, path string, tgt UploadTarget, 
 			Done: done, Percent: pct, Speed: speed, State: state, Message: msg})
 	}
 	report(0, "running", "正在比对…", 0)
-	if err := c.ensureTargetDir(tgt); err != nil {
+	if err := c.ensureTargetDir(ctx, tgt); err != nil {
+		if ctx.Err() != nil {
+			report(0, "canceled", "已取消", 0)
+			return ctx.Err()
+		}
 		report(0, "failed", err.Error(), 0)
 		return err
 	}
@@ -304,7 +310,11 @@ func (c *Client) putChunk(ctx context.Context, uploadID string, index int, data 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			time.Sleep(time.Duration(attempt) * time.Second)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
 			continue
 		}
 		var env proto.Resp
@@ -390,8 +400,16 @@ func (c *Client) downloadBody(ctx context.Context, method, path string, body io.
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return err
 	}
-	final := uniquePath(filepath.Join(destDir, name))
-	part := final + ".part"
+	source := method + ":" + path
+	if method != http.MethodGet {
+		source += ":" + id
+	}
+	part := DownloadStagePath(destDir, c.ServerKey(), source)
+	release, err := lockDownloadStage(ctx, part)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	// 已有 .part 就从断点接着要。打包走 POST 时不能续传，每次从头下。
 	var offset int64
@@ -418,9 +436,22 @@ func (c *Client) downloadBody(ctx context.Context, method, path string, body io.
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
 
-	resp, err := c.httpClient(0).Do(req) // 大文件下载不设总超时
+	client := c.httpClient(0) // 大文件下载不设总超时
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载失败: %s", netHint(err))
+	}
+	if offset > 0 && (resp.StatusCode == http.StatusRequestedRangeNotSatisfiable ||
+		(resp.StatusCode == http.StatusPartialContent && !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", offset)))) {
+		// 断点越界或服务端没有从请求的位置返回数据，重新下载时从头写入。
+		_ = resp.Body.Close()
+		retry := req.Clone(ctx)
+		retry.Header.Del("Range")
+		resp, err = client.Do(retry)
+		if err != nil {
+			return fmt.Errorf("下载失败: %s", netHint(err))
+		}
+		offset = 0
 	}
 	defer resp.Body.Close()
 
@@ -428,7 +459,9 @@ func (c *Client) downloadBody(ctx context.Context, method, path string, body io.
 	case http.StatusOK:
 		offset = 0 // 服务端不认 Range，从头来
 	case http.StatusPartialContent:
-		// 断点续传成功
+		if offset == 0 {
+			return fmt.Errorf("下载失败：储存端没有返回完整文件")
+		}
 	default:
 		var env proto.Resp
 		_ = json.NewDecoder(resp.Body).Decode(&env)
@@ -495,7 +528,11 @@ func (c *Client) downloadBody(ctx context.Context, method, path string, body io.
 	if err := out.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(part, final); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	final, err := CommitDownload(part, destDir, name)
+	if err != nil {
 		return err
 	}
 	if onProgress != nil {
@@ -529,18 +566,82 @@ func responseTotal(resp *http.Response, offset int64) int64 {
 	return n
 }
 
-// uniquePath 目标已存在时改名，绝不覆盖用户本地已有的文件。
-func uniquePath(p string) string {
-	if _, err := os.Stat(p); os.IsNotExist(err) {
-		return p
+// DownloadStagePath 按储存端和远端文件标识隔离下载断点。
+func DownloadStagePath(destDir, server, source string) string {
+	sum := sha256.Sum256([]byte(server + "\x00" + source))
+	return filepath.Join(destDir, ".xt-download-"+hex.EncodeToString(sum[:16])+".part")
+}
+
+type downloadStageLock struct {
+	slot chan struct{}
+	refs int
+}
+
+var downloadStageLocks = struct {
+	sync.Mutex
+	stages map[string]*downloadStageLock
+}{stages: map[string]*downloadStageLock{}}
+
+// lockDownloadStage 允许同一远端文件重试续传，同时防止两个下载写同一个断点。
+func lockDownloadStage(ctx context.Context, part string) (func(), error) {
+	downloadStageLocks.Lock()
+	lock := downloadStageLocks.stages[part]
+	if lock == nil {
+		lock = &downloadStageLock{slot: make(chan struct{}, 1)}
+		downloadStageLocks.stages[part] = lock
 	}
-	ext := filepath.Ext(p)
-	stem := strings.TrimSuffix(p, ext)
-	for i := 2; i < 10000; i++ {
-		cand := fmt.Sprintf("%s (%d)%s", stem, i, ext)
-		if _, err := os.Stat(cand); os.IsNotExist(err) {
-			return cand
+	lock.refs++
+	downloadStageLocks.Unlock()
+
+	releaseRef := func() {
+		downloadStageLocks.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(downloadStageLocks.stages, part)
 		}
+		downloadStageLocks.Unlock()
 	}
-	return p
+	select {
+	case lock.slot <- struct{}{}:
+		return func() {
+			<-lock.slot
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
+}
+
+// CommitDownload 为已完成的断点文件原子占用一个空闲目标名，避免并发覆盖。
+func CommitDownload(stage, destDir, name string) (string, error) {
+	name = filepath.Base(name)
+	if name == "." || name == ".." || name == string(filepath.Separator) {
+		return "", fmt.Errorf("无效的下载文件名")
+	}
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 1; i < 10000; i++ {
+		dest := filepath.Join(destDir, name)
+		if i > 1 {
+			dest = filepath.Join(destDir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		}
+		placeholder, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if err := placeholder.Close(); err != nil {
+			_ = os.Remove(dest)
+			return "", err
+		}
+		if err := os.Rename(stage, dest); err != nil {
+			_ = os.Remove(dest)
+			return "", err
+		}
+		return dest, nil
+	}
+	return "", fmt.Errorf("无法为下载文件分配空闲文件名")
 }

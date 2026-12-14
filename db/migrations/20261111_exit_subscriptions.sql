@@ -1,0 +1,24 @@
+CREATE TABLE IF NOT EXISTS exit_subscriptions (
+ user_id INT NOT NULL PRIMARY KEY,
+ secret CHAR(64) NOT NULL,
+ enabled TINYINT NOT NULL DEFAULT 1,
+ created_at DATETIME NOT NULL,
+ updated_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS exit_subscription_servers (
+ server_id INT NOT NULL PRIMARY KEY,
+ port INT NOT NULL DEFAULT 18443,
+ fingerprint CHAR(64) NOT NULL DEFAULT '',
+ transport VARCHAR(16) NOT NULL DEFAULT 'http',
+ verified_at DATETIME DEFAULT NULL,
+ reported_at DATETIME DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS exit_subscription_usage (
+ server_id INT NOT NULL,
+ user_id INT NOT NULL,
+ month CHAR(7) NOT NULL,
+ up_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ down_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ updated_at DATETIME NOT NULL,
+ PRIMARY KEY(server_id,user_id,month)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

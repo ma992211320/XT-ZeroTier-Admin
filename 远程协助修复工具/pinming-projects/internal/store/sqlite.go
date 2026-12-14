@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS devices (
   status TEXT NOT NULL,
   admin INTEGER NOT NULL,
   note TEXT NOT NULL,
+  remark TEXT NOT NULL DEFAULT '{}',
+  zerotier_node_id TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   last_seen_at TEXT NOT NULL,
   perms_updated_by TEXT NOT NULL,
@@ -222,7 +224,13 @@ func databaseOpenError(path string, cause error) error {
 
 // Close 关闭元数据库。重复调用没有副作用。
 func (s *Store) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
+		return nil
+	}
+	if s.catCancel != nil {
+		s.catCancel()
+	}
+	if s.db == nil {
 		return nil
 	}
 	err := s.db.Close()
@@ -244,10 +252,12 @@ func (s *Store) ensureSchema() error {
 	if err != nil {
 		return fmt.Errorf("初始化 meta.db 失败: %w", err)
 	}
-	// 老库补列（2026-10-28）：「关闭云端」权限、用户端版本
+	// 补齐老库缺少的设备和权限字段。
 	for _, c := range []struct{ table, col, def string }{
 		{"device_perms", "can_cloud", "INTEGER NOT NULL DEFAULT 0"},
 		{"devices", "client_version", "TEXT NOT NULL DEFAULT ''"},
+		{"devices", "remark", "TEXT NOT NULL DEFAULT '{}'"},
+		{"devices", "zerotier_node_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		ok, err := s.hasColumn(c.table, c.col)
 		if err != nil {
@@ -395,10 +405,12 @@ func writeConfig(tx *sql.Tx, c *Config) error {
 		}
 		if _, err := tx.Exec(`INSERT INTO devices(
 			id, machine, user_name, ip, display_name, account_name, account_id, account_verified_until,
-			token_hash, status, admin, note, created_at, last_seen_at, perms_updated_by, perms_updated_at, client_version
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			token_hash, status, admin, note, created_at, last_seen_at, perms_updated_by, perms_updated_at,
+			client_version, remark, zerotier_node_id
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			d.ID, d.Machine, d.User, d.IP, d.DisplayName, d.AccountName, d.AccountID, d.AccountVerifiedUntil,
-			d.TokenHash, d.Status, b2i(d.Admin), d.Note, d.CreatedAt, d.LastSeenAt, d.PermsUpdatedBy, d.PermsUpdatedAt, d.ClientVersion,
+			d.TokenHash, d.Status, b2i(d.Admin), d.Note, d.CreatedAt, d.LastSeenAt, d.PermsUpdatedBy, d.PermsUpdatedAt,
+			d.ClientVersion, mustJSON(d.Remark), d.ZeroTierNodeID,
 		); err != nil {
 			return err
 		}
@@ -532,7 +544,8 @@ func (s *Store) readProjects() ([]*Project, error) {
 
 func (s *Store) readDevices() (map[string]*Device, error) {
 	rows, err := s.db.Query(`SELECT id, machine, user_name, ip, display_name, account_name, account_id, account_verified_until,
-		token_hash, status, admin, note, created_at, last_seen_at, perms_updated_by, perms_updated_at, client_version FROM devices`)
+		token_hash, status, admin, note, created_at, last_seen_at, perms_updated_by, perms_updated_at,
+		client_version, remark, zerotier_node_id FROM devices`)
 	if err != nil {
 		return nil, err
 	}
@@ -540,10 +553,16 @@ func (s *Store) readDevices() (map[string]*Device, error) {
 	for rows.Next() {
 		d := &Device{Perms: map[string]Perm{}}
 		var admin int
+		var remarkJSON string
 		if err := rows.Scan(&d.ID, &d.Machine, &d.User, &d.IP, &d.DisplayName, &d.AccountName, &d.AccountID, &d.AccountVerifiedUntil,
-			&d.TokenHash, &d.Status, &admin, &d.Note, &d.CreatedAt, &d.LastSeenAt, &d.PermsUpdatedBy, &d.PermsUpdatedAt, &d.ClientVersion); err != nil {
+			&d.TokenHash, &d.Status, &admin, &d.Note, &d.CreatedAt, &d.LastSeenAt, &d.PermsUpdatedBy, &d.PermsUpdatedAt,
+			&d.ClientVersion, &remarkJSON, &d.ZeroTierNodeID); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if err := parseJSON(remarkJSON, &d.Remark); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("设备 %s 备注损坏: %w", d.ID, err)
 		}
 		d.Admin = admin != 0
 		devices[d.ID] = d

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"pinming-projects/internal/license"
@@ -54,16 +56,12 @@ func netIsPrivate(cat string) bool {
 		strings.EqualFold(c, "Domain") || strings.Contains(c, "域")
 }
 
-func probeHello(ip string, port int) error {
-	return probeHelloWait(ip, port, 3*time.Second)
-}
-
 func probeHelloWait(ip string, port int, d time.Duration) error {
 	if ip == "" || port <= 0 {
 		return fmt.Errorf("没有可探测的地址")
 	}
 	u := "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + "/api/hello"
-	cli := &http.Client{Timeout: d}
+	cli := &http.Client{Timeout: d, Transport: &http.Transport{DisableKeepAlives: true}}
 	resp, err := cli.Get(u)
 	if err != nil {
 		return err
@@ -83,27 +81,63 @@ func probeHelloWait(ip string, port int, d time.Duration) error {
 	return nil
 }
 
-func firstZTIP(addrs []string) string {
-	if len(addrs) == 0 {
-		return ""
+func doctorZeroTierIPs() []string {
+	var ips []string
+	for _, addr := range winsys.ZeroTierAddrs() {
+		ip := addr.IP.String()
+		if !slices.Contains(ips, ip) {
+			ips = append(ips, ip)
+		}
 	}
-	return addrs[0]
+	return ips
+}
+
+func missingZeroTierListeners(st proto.ServerStatus, ips []string) []string {
+	listening := st.ListenAddrs
+	if len(listening) == 0 {
+		listening = []string{st.ListenIP}
+	}
+	var missing []string
+	for _, ip := range ips {
+		if !slices.Contains(listening, ip) {
+			missing = append(missing, ip)
+		}
+	}
+	return missing
+}
+
+// helloFailures probes every local ZeroTier address within one probe timeout.
+func helloFailures(ips []string, port int, timeout time.Duration, probe func(string, int, time.Duration) error) []string {
+	results := make([]error, len(ips))
+	var wg sync.WaitGroup
+	for i, ip := range ips {
+		wg.Go(func() {
+			results[i] = probe(ip, port, timeout)
+		})
+	}
+	wg.Wait()
+	var failures []string
+	for i, err := range results {
+		if err != nil {
+			failures = append(failures, ips[i]+"（"+err.Error()+"）")
+		}
+	}
+	return failures
 }
 
 func connectMemberProblem(o Overview) string {
-	zt := firstZTIP(o.ZeroTierAddrs)
-	if !o.ServiceAlive || zt == "" {
+	if !o.ServiceAlive || len(o.ZeroTierAddrs) == 0 {
 		return ""
 	}
 	port := o.Status.APIPort
 	if port <= 0 {
 		port = proto.DefaultAPIPort
 	}
-	if needRebindListen(o.Status.ListenIP, o.Status.ListenAddrs, zt) {
-		return "服务没在虚拟网地址上监听，成员会连不上。请到「本机」点一键修复。"
+	if missing := missingZeroTierListeners(o.Status, o.ZeroTierAddrs); len(missing) > 0 {
+		return "储存端未监听虚拟网地址 " + strings.Join(missing, "、") + "。请到「本机」点一键修复。"
 	}
-	if err := probeHelloWait(zt, port, 1200*time.Millisecond); err != nil {
-		return "本机虚拟网地址探测失败，成员会连不上储存端。请到「本机」点一键修复。"
+	if failures := helloFailures(o.ZeroTierAddrs, port, 1200*time.Millisecond, probeHelloWait); len(failures) > 0 {
+		return "虚拟网地址探测失败：" + strings.Join(failures, "、") + "。请到「本机」点一键修复。"
 	}
 	return ""
 }
@@ -134,22 +168,21 @@ func (a *App) FixConnect() (string, error) {
 		return "", fmt.Errorf("请右键「以管理员身份运行」后再点一键修复")
 	}
 	var notes []string
-	ztCIDR := ""
-	if addrs := winsys.ZeroTierAddrs(); len(addrs) > 0 {
-		ztCIDR = addrs[0].CIDR
-	}
-	lanOn := len(winsys.LANAddrs()) > 0
-	if st, err := a.GetSettings(); err == nil && !st.LANDirectOn() {
-		lanOn = false
-	}
+	st, settingsErr := a.GetSettings()
+	lanOn := settingsErr == nil && st.LANDirectOn() && len(winsys.LANAddrs()) > 0
 	// 与服务一致：虚拟网段 + 局域网直连时的本地子网，别把局域网放行冲掉
-	if remote := firewallRemote(ztCIDR, lanOn); remote != "" {
+	var firewallFailed bool
+	if remote := firewallRemote(winsys.ZeroTierAddrs(), lanOn); remote != "" {
 		if err := winsys.EnsureFirewallRule(fwRuleAPI, a.apiPort(), "TCP", remote); err != nil {
-			notes = append(notes, "防火墙："+err.Error())
+			firewallFailed = true
+			notes = append(notes, "TCP 防火墙："+err.Error())
 		} else {
 			notes = append(notes, "已放行 TCP "+strconv.Itoa(a.apiPort()))
 		}
-		_ = winsys.EnsureFirewallRule(fwRuleDiscovery, a.discPort(), "UDP", remote)
+		if err := winsys.EnsureFirewallRule(fwRuleDiscovery, a.discPort(), "UDP", remote); err != nil {
+			firewallFailed = true
+			notes = append(notes, "UDP 防火墙："+err.Error())
+		}
 	}
 	cat := winsys.ZeroTierNetworkCategory()
 	if cat != "" && !netIsPrivate(cat) {
@@ -176,15 +209,17 @@ func (a *App) FixConnect() (string, error) {
 	}
 	notes = append(notes, "服务已重启")
 	a.waitAlive(12 * time.Second)
-	zt := winsys.PreferredListenIP()
-	if zt == "" {
+	ips := doctorZeroTierIPs()
+	if len(ips) == 0 {
 		return strings.Join(notes, "。"), fmt.Errorf("还没有虚拟网 IP，请到「网络」加入并授权后再修")
 	}
-	if err := probeHello(zt, a.apiPort()); err != nil {
-		notes = append(notes, "仍无法探测 "+zt+"。请看 ProgramData\\PinmingProjects\\storaged.log")
-		return strings.Join(notes, "。"), fmt.Errorf("修复后仍连不上虚拟网地址")
+	if failures := helloFailures(ips, a.apiPort(), 3*time.Second, probeHelloWait); len(failures) > 0 {
+		return strings.Join(notes, "。"), fmt.Errorf("修复后以下虚拟网地址仍无法访问：%s", strings.Join(failures, "、"))
 	}
-	notes = append(notes, "已能访问 http://"+net.JoinHostPort(zt, strconv.Itoa(a.apiPort()))+"/api/hello")
+	if firewallFailed {
+		return strings.Join(notes, "。"), fmt.Errorf("本机虚拟网地址已能访问，防火墙配置有失败项：%s", strings.Join(notes, "。"))
+	}
+	notes = append(notes, "已从本机验证："+strings.Join(ips, "、"))
 	return strings.Join(notes, "。"), nil
 }
 
@@ -225,38 +260,24 @@ func (a *App) checkDoctorZeroTier() ConnectCheck {
 		c.Hint = "请到「网络」安装并加入已购买的网络"
 		return c
 	}
-	nets := winsys.ZeroTierNetworks()
-	zt := winsys.PreferredListenIP()
-	nwid := ""
-	if len(nets) > 0 {
-		nwid = nets[0]
-	}
-	st := ztsetup.Query(nwid)
-	if zt == "" {
+	ips := doctorZeroTierIPs()
+	if len(ips) == 0 {
 		c.Detail = "已安装，但还没有虚拟网 IP"
-		if st.NetStatus != "" {
+		if st := ztsetup.Query(""); st.NetStatus != "" {
 			c.Detail += "（" + st.NetStatus + "）"
 		}
 		c.Hint = "请确认已加入网络并在管理面板里通过审核"
 		return c
 	}
 	c.OK = true
-	c.Detail = zt
-	if nwid != "" {
-		c.Detail += " · " + nwid
-	}
-	if st.NetStatus != "" && st.NetStatus != "OK" {
-		c.OK = false
-		c.Detail += "（" + st.NetStatus + "）"
-		c.Hint = "网络状态不是 OK 时，成员同样连不上。请到「网络」查看授权。"
-	}
+	c.Detail = strings.Join(ips, "、")
 	return c
 }
 
 func (a *App) checkDoctorListen() ConnectCheck {
 	c := ConnectCheck{ID: "listen", Name: "监听地址"}
-	zt := winsys.PreferredListenIP()
-	if zt == "" {
+	ips := doctorZeroTierIPs()
+	if len(ips) == 0 {
 		c.Detail = "还没有虚拟网 IP，无法对外监听"
 		c.Hint = "先加入 ZeroTier 并拿到地址，服务会自动重绑，也可点一键修复"
 		c.CanFix = winsys.IsAdmin()
@@ -269,8 +290,12 @@ func (a *App) checkDoctorListen() ConnectCheck {
 		return c
 	}
 	var st proto.ServerStatus
-	_ = a.cli.get("/api/admin/status", &st)
-	if listenCoversZT(st.ListenIP, st.ListenAddrs, zt) {
+	if err := a.cli.get("/api/admin/status", &st); err != nil {
+		c.Detail = "读取监听地址失败：" + err.Error()
+		return c
+	}
+	missing := missingZeroTierListeners(st, ips)
+	if len(missing) == 0 {
 		c.OK = true
 		c.Detail = "正在听 " + strings.Join(st.ListenAddrs, "、")
 		if c.Detail == "正在听 " {
@@ -278,34 +303,34 @@ func (a *App) checkDoctorListen() ConnectCheck {
 		}
 		return c
 	}
-	c.Detail = "当前对外 " + st.ListenIP + "，虚拟网是 " + zt
-	c.Hint = "服务启动时还没有虚拟网地址。一键修复会重启服务并重新监听。"
+	c.Detail = "未监听：" + strings.Join(missing, "、")
+	c.Hint = "一键修复会重启服务并重新监听虚拟网地址。"
 	c.CanFix = winsys.IsAdmin()
 	return c
 }
 
 func (a *App) checkDoctorHello() ConnectCheck {
 	c := ConnectCheck{ID: "hello", Name: "本机探测 hello"}
-	zt := winsys.PreferredListenIP()
-	if zt == "" {
+	ips := doctorZeroTierIPs()
+	if len(ips) == 0 {
 		c.Detail = "没有虚拟网 IP，跳过"
 		c.Hint = "与用户端访问的是同一条 http://虚拟网IP:端口/api/hello"
 		return c
 	}
-	if err := probeHello(zt, a.apiPort()); err != nil {
-		c.Detail = err.Error()
-		c.Hint = "用户端会同样超时。一键修复会补防火墙、改专用并重启服务。"
+	if failures := helloFailures(ips, a.apiPort(), 3*time.Second, probeHelloWait); len(failures) > 0 {
+		c.Detail = strings.Join(failures, "、")
+		c.Hint = "一键修复会补防火墙、改专用并重启服务。"
 		c.CanFix = winsys.IsAdmin()
 		return c
 	}
 	c.OK = true
-	c.Detail = "http://" + net.JoinHostPort(zt, strconv.Itoa(a.apiPort())) + "/api/hello 成功"
+	c.Detail = "本机可达：" + strings.Join(ips, "、")
 	return c
 }
 
 func (a *App) checkDoctorFirewall() ConnectCheck {
 	c := ConnectCheck{ID: "firewall", Name: "防火墙"}
-	if winsys.PreferredListenIP() == "" {
+	if len(winsys.ZeroTierAddrs()) == 0 {
 		c.Detail = "没有虚拟网段时不开放 7820（避免暴露到办公网）"
 		c.OK = true
 		return c

@@ -1,8 +1,8 @@
 package srv
 
 import (
-	"crypto/subtle"
 	"archive/zip"
+	"crypto/subtle"
 	"fmt"
 	"io"
 	"log"
@@ -28,32 +28,50 @@ func (s *Server) handleHello(w http.ResponseWriter, _ *http.Request) {
 	}
 	on := st.DriveOn()
 	ok(w, proto.DiscoverReply{
-		Magic:        proto.DiscoverMagic,
-		ServerName:   name,
-		Host:         s.ListenIP(),
-		APIPort:      st.APIPort,
-		Version:      s.version,
-		APIVersion:   proto.APIVersion,
-		NetworkID:    st.NetworkID,
-		DriveEnabled: &on,
-		InstallID:    s.installID(),
-		CatalogRev:   s.st.CatalogRev(),
-		LANAddrs:     s.lanAddrs(),
+		Magic:             proto.DiscoverMagic,
+		ServerName:        name,
+		Host:              s.ListenIP(),
+		APIPort:           st.APIPort,
+		Version:           s.version,
+		APIVersion:        proto.APIVersion,
+		NetworkID:         st.NetworkID,
+		DriveEnabled:      &on,
+		InstallID:         s.installID(),
+		CatalogRev:        s.st.CatalogRev(),
+		CatalogQuery:      true,
+		CatalogRefreshing: s.st.CatalogRefreshing(),
+		LANAddrs:          s.lanAddrs(),
 	})
 }
 
-func (s *Server) handleSearchCatalog(w http.ResponseWriter, _ *http.Request, d *store.Device) {
-	rev, items := s.st.CatalogFor(d)
+func (s *Server) handleSearchCatalog(w http.ResponseWriter, r *http.Request, d *store.Device) {
+	var rev int
+	var items []store.CatalogItem
+	query := r.URL.Query()
+	if query.Has("q") {
+		keyword := query.Get("q")
+		if query.Get("refresh") == "1" && strings.TrimSpace(keyword) != "" {
+			s.st.RequestCatalogRefresh()
+		}
+		var err error
+		rev, items, err = s.st.QueryCatalog(r.Context(), d, keyword)
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+	} else {
+		rev, items = s.st.CatalogFor(d)
+	}
 	out := make([]proto.CatalogItem, 0, len(items))
 	for _, it := range items {
 		out = append(out, proto.CatalogItem{
 			Kind: it.Kind, ShareID: it.ShareID, ShareName: it.ShareName,
 			ProjectID: it.ProjectID, ProjectName: it.ProjectName, Type: it.Type,
 			Category: it.Category, Rel: it.Rel, Name: it.Name, IsDir: it.IsDir,
-			FileID: it.FileID, AccountID: it.AccountID,
+			ProjectRoot: it.ProjectRoot, FileID: it.FileID, AccountID: it.AccountID,
 		})
 	}
-	ok(w, proto.CatalogResp{Rev: rev, Items: out})
+	ok(w, proto.CatalogResp{Rev: rev, Items: out, Refreshing: s.st.CatalogRefreshing()})
 }
 
 // handleRegister 设备注册。首次注册后处于待批准状态，管理员在储存端放行。
@@ -81,7 +99,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, "申请太频繁，请 10 分钟后再试")
 		return
 	}
-	d, err := s.st.Register(req.DeviceID, req.Machine, req.User, clientIP(r), req.Secret)
+	d, err := s.st.RegisterWithZeroTier(req.DeviceID, req.Machine, req.User, clientIP(r), req.Secret, req.ZeroTierNodeID)
 	if err != nil {
 		failErr(w, err)
 		return

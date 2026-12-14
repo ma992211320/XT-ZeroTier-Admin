@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -22,10 +23,11 @@ import (
 
 // App 是储存端设置界面的后端。方法全部绑定给前端 JS 调用。
 type App struct {
-	ctx context.Context
-	bs  *Bootstrap
-	cli *adminClient
-	win *wintray.Session
+	scanCloudMu sync.Mutex
+	ctx         context.Context
+	bs          *Bootstrap
+	cli         *adminClient
+	win         *wintray.Session
 }
 
 // NewApp 建界面后端。

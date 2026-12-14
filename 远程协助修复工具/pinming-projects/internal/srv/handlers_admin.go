@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"pinming-projects/internal/guard"
-	"pinming-projects/internal/ipname"
 	"pinming-projects/internal/proto"
 	"pinming-projects/internal/store"
 	"pinming-projects/internal/update"
@@ -80,6 +79,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request, _ *st
 }
 
 func (s *Server) handleSetSettings(w http.ResponseWriter, r *http.Request, d *store.Device) {
+	old := s.st.Settings()
 	var req struct {
 		NetworkID     *string `json:"networkId"`
 		ServerName    *string `json:"serverName"`
@@ -157,6 +157,9 @@ func (s *Server) handleSetSettings(w http.ResponseWriter, r *http.Request, d *st
 	}
 	s.ReloadGuard()
 	out := s.st.Settings()
+	if panelNamesSource(old) != panelNamesSource(out) {
+		go s.SyncPanelNames(5 * time.Second)
+	}
 	out.PanelTokenSet = strings.TrimSpace(out.PanelToken) != ""
 	out.PanelToken = ""
 	ok(w, out)
@@ -213,6 +216,12 @@ func (s *Server) handleRebindScanShare(w http.ResponseWriter, r *http.Request, d
 	if err := decodeJSON(r, &req); err != nil {
 		failErr(w, err)
 		return
+	}
+	if s.scanChangeCheck != nil {
+		if err := s.scanChangeCheck(req.ID); err != nil {
+			fail(w, 409, err.Error())
+			return
+		}
 	}
 	sh, err := s.st.RebindScanShare(req.ID, req.ExternalPath)
 	if err != nil {
@@ -390,6 +399,12 @@ func (s *Server) handleRenameProject(w http.ResponseWriter, r *http.Request, d *
 
 func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request, d *store.Device) {
 	id := r.URL.Query().Get("id")
+	if s.scanChangeCheck != nil {
+		if err := s.scanChangeCheck(id); err != nil {
+			fail(w, 409, err.Error())
+			return
+		}
+	}
 	if err := s.st.DeleteShare(id); err != nil {
 		failErr(w, err)
 		return
@@ -406,6 +421,7 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request, d *st
 
 func (s *Server) handleListDevices(w http.ResponseWriter, _ *http.Request, _ *store.Device) {
 	devs := s.st.ListDevices()
+	deviceNames := s.cachedPanelDeviceNames()
 	out := make([]proto.Device, 0, len(devs))
 	for _, d := range devs {
 		perms := map[string]proto.Perm{}
@@ -413,11 +429,16 @@ func (s *Server) handleListDevices(w http.ResponseWriter, _ *http.Request, _ *st
 			perms[k] = proto.Perm{Download: v.Download, Upload: v.Upload, Delete: v.Delete, Move: v.Move, Cloud: v.Cloud}
 		}
 		r := s.roleOf(d)
+		var remark *proto.DeviceRemark
+		if d.Remark != (store.DeviceRemark{}) {
+			value := proto.DeviceRemark(d.Remark)
+			remark = &value
+		}
 		out = append(out, proto.Device{
 			ID: d.ID, Machine: d.Machine, User: d.User, IP: d.IP,
-			DisplayName: d.ShownName(), Status: d.Status,
+			DisplayName: d.ShownName(), ZeroTierName: deviceNames.Lookup(d.ZeroTierNodeID, d.IP), Status: d.Status,
 			Admin: d.Admin || r == proto.RoleOwner || r == proto.RoleDeputy, Role: r,
-			Perms: perms, Note: d.Note,
+			Perms: perms, Note: d.Note, Remark: remark,
 			CreatedAt: d.CreatedAt, LastSeenAt: d.LastSeenAt,
 			AccountID: d.VerifiedAccountID(), AccountName: d.AccountName,
 			AccountVerified: d.VerifiedAccountID() > 0,
@@ -737,15 +758,13 @@ func (s *Server) trySyncDisplayNames() map[string]any {
 		out["error"] = msg
 		return out
 	}
-	cache := s.st.SysPath("ip-names.json")
-	res := ipname.Load(st.PanelBase, st.PanelToken, nwid, cache, 15*time.Second)
+	n, res := s.SyncPanelNames(15 * time.Second)
 	if res.Warn != "" && len(res.Names) == 0 {
 		msg := explainPanelPull(res.Warn, nwid)
 		out["warn"] = msg
 		out["error"] = msg
 		return out
 	}
-	n := s.st.SetDisplayNames(res.Names)
 	out["nameSynced"] = n
 	out["fetched"] = len(res.Names)
 	out["note"] = res.Note

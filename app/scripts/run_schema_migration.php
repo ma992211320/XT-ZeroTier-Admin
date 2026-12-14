@@ -5,8 +5,8 @@ define('ROOT_DIR', dirname(dirname(__DIR__)));
 define('DB_DIR', ROOT_DIR . '/db');
 
 require_once DB_DIR . '/Connection.php';
-require_once ROOT_DIR . '/app/helpers/Schema.php';
-require_once ROOT_DIR . '/app/helpers/UserHierarchy.php';
+require_once ROOT_DIR . '/app/common/helpers/Schema.php';
+require_once ROOT_DIR . '/app/modules/account/helpers/UserHierarchy.php';
 
 use App\Helpers\Schema;
 use App\Helpers\UserHierarchy;

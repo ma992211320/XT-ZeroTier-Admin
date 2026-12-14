@@ -8,6 +8,18 @@ func ParkAll(string) error { return nil }
 // Sync 非 Windows 上空操作。
 func Sync([]Place, int, string) error { return nil }
 
+// SyncScoped 非 Windows 上空操作。
+func SyncScoped(string, string, []Place, int, string) error { return nil }
+
+// ParkScoped 非 Windows 上空操作。
+func ParkScoped(string, string) error { return nil }
+
+// RemoveScoped 非 Windows 上空操作。
+func RemoveScoped(string) error { return nil }
+
+// RemoveLegacy 非 Windows 上空操作。
+func RemoveLegacy() error { return nil }
+
 // RemoveOurs 非 Windows 上空操作。
 func RemoveOurs() error { return nil }
 

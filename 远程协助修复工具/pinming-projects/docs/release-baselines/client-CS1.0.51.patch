@@ -1,0 +1,1392 @@
+--- a/internal/pmcloud/scan.go
++++ /dev/null
+@@ -1,162 +0,0 @@
+-package pmcloud
+-
+-import (
+-	"context"
+-	"crypto/sha256"
+-	"encoding/hex"
+-	"errors"
+-	"io"
+-	"os"
+-	"strings"
+-)
+-
+-type ScanRetainState struct {
+-	Enabled bool              `json:"enabled"`
+-	Shares  []string          `json:"retain_shares"`
+-	Active  map[string]string `json:"active_snapshots"`
+-}
+-
+-type ScanEntry struct {
+-	Path   string `json:"path"`
+-	Dir    bool   `json:"is_dir"`
+-	MTime  int64  `json:"mtime"`
+-	FileID int64  `json:"file_id,omitempty"`
+-}
+-
+-func (s *Storage) ScanRetain(ctx context.Context, id string, on *bool) (ScanRetainState, error) {
+-	b := map[string]any{}
+-	if id != "" {
+-		b["share_id"] = id
+-	}
+-	if on != nil {
+-		b["on"] = *on
+-	}
+-	var r ScanRetainState
+-	err := s.Call(ctx, "/api/desktop/software/pmcloud/scan/retain", s.with(b), &r)
+-	return r, err
+-}
+-
+-// ScanBegin opens a replacement snapshot for id. fileCount is the number of files the
+-// device is about to sync (0 when unknown); the site shows it as first-sync progress.
+-// previous is the snapshot of the interrupted round whose entries the site kept for
+-// ScanReuse, or "" when there is none.
+-func (s *Storage) ScanBegin(ctx context.Context, id, root string, fileCount int) (snapshot, previous string, err error) {
+-	var r struct {
+-		Snapshot string `json:"snapshot"`
+-		Previous string `json:"previous"`
+-	}
+-	err = s.Call(ctx, "/api/desktop/software/pmcloud/scan/begin", s.with(map[string]any{"share_id": id, "source_identity": root, "file_count": fileCount}), &r)
+-	if err == nil && r.Snapshot == "" {
+-		err = errors.New("网站没有返回扫描批次")
+-	}
+-	return r.Snapshot, r.Previous, err
+-}
+-
+-// ScanReuseItem is one file offered to the site for reuse: path, size and modification
+-// time only. The file is not opened.
+-type ScanReuseItem struct {
+-	Path  string `json:"path"`
+-	Size  int64  `json:"size"`
+-	MTime int64  `json:"mtime"`
+-}
+-
+-// ScanReuse asks the site which of these files the interrupted round (previous) already
+-// registered with the same size and modification time. It returns one file id per item;
+-// 0 means the file must go the usual way (read, hash, ScanInit). At most 500 items.
+-func (s *Storage) ScanReuse(ctx context.Context, id, snapshot, previous string, files []ScanReuseItem) ([]int64, error) {
+-	if len(files) == 0 || len(files) > 500 {
+-		return nil, errors.New("批量核对每批最多 500 个文件")
+-	}
+-	var r struct {
+-		FileIDs []int64 `json:"file_ids"`
+-	}
+-	err := s.Call(ctx, "/api/desktop/software/pmcloud/scan/reuse", s.with(map[string]any{"share_id": id, "snapshot": snapshot, "previous": previous, "entries": files}), &r)
+-	if err == nil && len(r.FileIDs) != len(files) {
+-		err = errors.New("网站返回的核对结果数量不对")
+-	}
+-	return r.FileIDs, err
+-}
+-func (s *Storage) ScanInit(ctx context.Context, id, snapshot, op, dir, name string, size int64, sha string) (UploadPlan, error) {
+-	var p UploadPlan
+-	err := s.Call(ctx, "/api/desktop/software/pmcloud/scan/init", s.with(map[string]any{"share_id": id, "snapshot": snapshot, "op_id": op, "rel_dir": dir, "name": name, "size": size, "sha256": sha}), &p)
+-	if err == nil && p.FileID < 1 {
+-		err = errors.New("网站没有返回有效的文件标识")
+-	}
+-	return p, err
+-}
+-func (s *Storage) ScanComplete(ctx context.Context, id, snapshot string, file int64) error {
+-	return s.Call(ctx, "/api/desktop/software/pmcloud/scan/complete", s.with(map[string]any{"share_id": id, "snapshot": snapshot, "file_id": file}), nil)
+-}
+-func (s *Storage) ScanEntries(ctx context.Context, id, snapshot string, entries []ScanEntry) error {
+-	return s.Call(ctx, "/api/desktop/software/pmcloud/scan/entries", s.with(map[string]any{"share_id": id, "snapshot": snapshot, "entries": entries}), nil)
+-}
+-func (s *Storage) ScanCommit(ctx context.Context, id, snapshot string, count int) error {
+-	var r struct {
+-		Published bool `json:"published"`
+-	}
+-	err := s.Call(ctx, "/api/desktop/software/pmcloud/scan/commit", s.with(map[string]any{"share_id": id, "snapshot": snapshot, "entry_count": count}), &r)
+-	if err == nil && !r.Published {
+-		return errors.New("网站未确认发布")
+-	}
+-	return err
+-}
+-
+-// PutScanParts hashes the exact bytes sent from the already-open source. A
+-// successful return allows the caller to finalize the multipart upload.
+-func PutScanParts(ctx context.Context, f *os.File, size int64, sha string, p UploadPlan) error {
+-	buf := make([]byte, min(size, p.PartSize))
+-	return putScanParts(ctx, p, size, sha, func(off int64, n int) ([]byte, error) {
+-		b := buf[:n]
+-		if _, err := io.ReadFull(io.NewSectionReader(f, off, int64(len(b))), b); err != nil {
+-			return nil, err
+-		}
+-		return b, nil
+-	})
+-}
+-
+-// PutScanBuffer uploads data, already read and hashed by the caller, without
+-// touching the disk again. Small scan files go this way: one read per file.
+-func PutScanBuffer(ctx context.Context, data []byte, sha string, p UploadPlan) error {
+-	return putScanParts(ctx, p, int64(len(data)), sha, func(off int64, n int) ([]byte, error) {
+-		return data[off : off+int64(n) : off+int64(n)], nil
+-	})
+-}
+-
+-// read returns the n bytes at off, or an error if the source can no longer supply them.
+-func putScanParts(ctx context.Context, p UploadPlan, size int64, sha string, read func(off int64, n int) ([]byte, error)) error {
+-	if p.PartSize < 1 || p.PartSize > 64<<20 || size < 0 || int64(p.PartCount) != max(int64(1), (size+p.PartSize-1)/p.PartSize) {
+-		return errors.New("网站返回的分片大小无效")
+-	}
+-	urls := make(map[int]string, len(p.Parts))
+-	for _, part := range p.Parts {
+-		if part.N < 1 || part.N > p.PartCount || part.URL == "" || urls[part.N] != "" {
+-			return errors.New("网站返回了无效的分片")
+-		}
+-		urls[part.N] = part.URL
+-	}
+-	h := sha256.New()
+-	for i := 1; i <= p.PartCount; i++ {
+-		if err := ctx.Err(); err != nil {
+-			return err
+-		}
+-		off := int64(i-1) * p.PartSize
+-		n := min(p.PartSize, size-off)
+-		var b []byte
+-		if n > 0 {
+-			var err error
+-			if b, err = read(off, int(n)); err != nil {
+-				return err
+-			}
+-		}
+-		h.Write(b)
+-		if url, ok := urls[i]; ok {
+-			if err := putPart(ctx, url, b); err != nil {
+-				return err
+-			}
+-		}
+-	}
+-	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), sha) {
+-		return errors.New("文件在上传期间被修改，请等待下一轮同步")
+-	}
+-	return nil
+-}
+--- a/internal/srv/discovery.go
++++ b/internal/srv/discovery.go
+@@ -5,7 +5,6 @@
+ 	"errors"
+ 	"net"
+ 	"os"
+-	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -19,7 +18,7 @@
+ // 只对完全匹配口令的包应答，且应答内容不含任何敏感信息。
+ 
+ // startDiscovery 起 UDP 应答协程。
+-func (s *Server) startDiscovery(apiPort, discoveryPort int) error {
++func (s *Server) startDiscovery(listenIP string, apiPort, discoveryPort int) error {
+ 	// 绑 0.0.0.0 才能收到广播包（绑具体 IP 收不到目标为广播地址的包）
+ 	addr := &net.UDPAddr{IP: net.IPv4zero, Port: discoveryPort}
+ 	conn, err := net.ListenUDP("udp4", addr)
+@@ -38,10 +37,6 @@
+ 			if strings.TrimSpace(string(buf[:n])) != proto.DiscoverMagic {
+ 				continue
+ 			}
+-			host := discoveryHost(peer.IP, winsys.ZeroTierAddrs(), winsys.LANAddrs(), s.ListenAddrs())
+-			if host == "" {
+-				continue
+-			}
+ 			st := s.st.Settings()
+ 			name := st.ServerName
+ 			if name == "" {
+@@ -51,7 +46,7 @@
+ 			reply, _ := json.Marshal(proto.DiscoverReply{
+ 				Magic:        proto.DiscoverMagic,
+ 				ServerName:   name,
+-				Host:         host,
++				Host:         s.replyHostFor(peer.IP, listenIP),
+ 				APIPort:      apiPort,
+ 				Version:      s.version,
+ 				APIVersion:   proto.APIVersion,
+@@ -67,40 +62,33 @@
+ 	return nil
+ }
+ 
+-// discoveryHost 优先返回请求方所在虚拟网内实际在监听的 IP。
+-func discoveryHost(peer net.IP, zt, lan []winsys.ZTAddr, listening []string) string {
+-	var sameNetwork, firstZT string
+-	bestPrefix, peerOnZT := -1, false
++// replyHostFor 告诉对方该用哪个 IP 连本机。有 ZeroTier 就总报虚拟网地址：
++// 用户端把它存成主地址，带着笔记本离开办公室也连得上；局域网地址另在 LANAddrs 里，
++// 同一台储存端从虚拟网和局域网各收到一次广播也只算一台。
++func (s *Server) replyHostFor(peer net.IP, fallback string) string {
++	zt := winsys.ZeroTierAddrs()
+ 	for _, a := range zt {
+-		ip := a.IP.String()
+-		active := slices.Contains(listening, ip)
+-		if active && firstZT == "" {
+-			firstZT = ip
+-		}
+-		_, subnet, err := net.ParseCIDR(a.CIDR)
+-		if err != nil || !subnet.Contains(peer) {
+-			continue
+-		}
+-		peerOnZT = true
+-		if prefix, _ := subnet.Mask.Size(); active && prefix > bestPrefix {
+-			sameNetwork, bestPrefix = ip, prefix
+-		}
+-	}
+-	if peerOnZT {
+-		return sameNetwork // 该网段没有有效监听时，不用其他网段地址应答。
+-	}
+-	if firstZT != "" {
+-		return firstZT // 从办公网发现的用户端仍优先记下可跨网使用的地址。
+-	}
+-	for _, a := range lan {
+-		if _, subnet, err := net.ParseCIDR(a.CIDR); err == nil && subnet.Contains(peer) && slices.Contains(listening, a.IP.String()) {
++		if sameSubnet(a, peer) {
+ 			return a.IP.String()
+ 		}
+ 	}
+-	if peer.IsLoopback() && slices.Contains(listening, "127.0.0.1") {
+-		return "127.0.0.1"
++	if len(zt) > 0 {
++		return zt[0].IP.String()
+ 	}
+-	return ""
++	for _, a := range winsys.AllIPv4Addrs() {
++		if sameSubnet(a, peer) {
++			return a.IP.String()
++		}
++	}
++	return fallback
++}
++
++func sameSubnet(a winsys.ZTAddr, peer net.IP) bool {
++	_, ipnet, err := net.ParseCIDR(a.CIDR)
++	if err != nil {
++		return false
++	}
++	return ipnet.Contains(peer)
+ }
+ 
+ // Discover 用户端侧：广播探测储存端，等待 timeout 收集所有应答。
+--- a/internal/srv/handlers_admin.go
++++ b/internal/srv/handlers_admin.go
+@@ -217,12 +217,6 @@
+ 		failErr(w, err)
+ 		return
+ 	}
+-	if s.scanChangeCheck != nil {
+-		if err := s.scanChangeCheck(req.ID); err != nil {
+-			fail(w, 409, err.Error())
+-			return
+-		}
+-	}
+ 	sh, err := s.st.RebindScanShare(req.ID, req.ExternalPath)
+ 	if err != nil {
+ 		failErr(w, err)
+@@ -399,12 +393,6 @@
+ 
+ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request, d *store.Device) {
+ 	id := r.URL.Query().Get("id")
+-	if s.scanChangeCheck != nil {
+-		if err := s.scanChangeCheck(id); err != nil {
+-			fail(w, 409, err.Error())
+-			return
+-		}
+-	}
+ 	if err := s.st.DeleteShare(id); err != nil {
+ 		failErr(w, err)
+ 		return
+--- a/internal/srv/handlers_user.go
++++ b/internal/srv/handlers_user.go
+@@ -28,50 +28,32 @@
+ 	}
+ 	on := st.DriveOn()
+ 	ok(w, proto.DiscoverReply{
+-		Magic:             proto.DiscoverMagic,
+-		ServerName:        name,
+-		Host:              s.ListenIP(),
+-		APIPort:           st.APIPort,
+-		Version:           s.version,
+-		APIVersion:        proto.APIVersion,
+-		NetworkID:         st.NetworkID,
+-		DriveEnabled:      &on,
+-		InstallID:         s.installID(),
+-		CatalogRev:        s.st.CatalogRev(),
+-		CatalogQuery:      true,
+-		CatalogRefreshing: s.st.CatalogRefreshing(),
+-		LANAddrs:          s.lanAddrs(),
++		Magic:        proto.DiscoverMagic,
++		ServerName:   name,
++		Host:         s.ListenIP(),
++		APIPort:      st.APIPort,
++		Version:      s.version,
++		APIVersion:   proto.APIVersion,
++		NetworkID:    st.NetworkID,
++		DriveEnabled: &on,
++		InstallID:    s.installID(),
++		CatalogRev:   s.st.CatalogRev(),
++		LANAddrs:     s.lanAddrs(),
+ 	})
+ }
+ 
+-func (s *Server) handleSearchCatalog(w http.ResponseWriter, r *http.Request, d *store.Device) {
+-	var rev int
+-	var items []store.CatalogItem
+-	query := r.URL.Query()
+-	if query.Has("q") {
+-		keyword := query.Get("q")
+-		if query.Get("refresh") == "1" && strings.TrimSpace(keyword) != "" {
+-			s.st.RequestCatalogRefresh()
+-		}
+-		var err error
+-		rev, items, err = s.st.QueryCatalog(r.Context(), d, keyword)
+-		if err != nil {
+-			failErr(w, err)
+-			return
+-		}
+-	} else {
+-		rev, items = s.st.CatalogFor(d)
+-	}
++func (s *Server) handleSearchCatalog(w http.ResponseWriter, _ *http.Request, d *store.Device) {
++	rev, items := s.st.CatalogFor(d)
+ 	out := make([]proto.CatalogItem, 0, len(items))
+ 	for _, it := range items {
+ 		out = append(out, proto.CatalogItem{
+ 			Kind: it.Kind, ShareID: it.ShareID, ShareName: it.ShareName,
+ 			ProjectID: it.ProjectID, ProjectName: it.ProjectName, Type: it.Type,
+ 			Category: it.Category, Rel: it.Rel, Name: it.Name, IsDir: it.IsDir,
+-			ProjectRoot: it.ProjectRoot, FileID: it.FileID, AccountID: it.AccountID,
++			FileID: it.FileID, AccountID: it.AccountID,
+ 		})
+ 	}
+-	ok(w, proto.CatalogResp{Rev: rev, Items: out, Refreshing: s.st.CatalogRefreshing()})
++	ok(w, proto.CatalogResp{Rev: rev, Items: out})
+ }
+ 
+ // handleRegister 设备注册。首次注册后处于待批准状态，管理员在储存端放行。
+--- a/internal/srv/server.go
++++ b/internal/srv/server.go
+@@ -55,7 +55,6 @@
+ 	onAclChanged     func()
+ 	onNetworkChanged func()
+ 	cloudArchive     func(projectID string) error
+-	scanChangeCheck  func(string) error
+ 
+ 	identityKey func() (installID, publicKey string, err error)
+ 
+@@ -103,10 +102,9 @@
+ 
+ // Config 建服务需要的参数。
+ type Config struct {
+-	ScanChangeCheck func(string) error
+-	Store           *store.Store
+-	Version         string
+-	AdminToken      string
++	Store      *store.Store
++	Version    string
++	AdminToken string
+ 	// IdentityKey 验身份票用的本机安装 ID 与网站公钥。空则从许可票读取。
+ 	IdentityKey func() (installID, publicKey string, err error)
+ }
+@@ -122,15 +120,14 @@
+ 		key = func() (string, string, error) { return license.IdentityKey(st.Root()) }
+ 	}
+ 	return &Server{
+-		st:              st,
+-		scanChangeCheck: c.ScanChangeCheck,
+-		ins:             &guard.Inspector{ScanEnabled: st.Settings().ScanUploads},
+-		brk:             guard.NewBreaker(guard.DefaultBreakerConfig()),
+-		version:         c.Version,
+-		adminToken:      c.AdminToken,
+-		startedAt:       time.Now(),
+-		identityKey:     key,
+-		proveLimit:      ipLimiter{max: 60},
++		st:          st,
++		ins:         &guard.Inspector{ScanEnabled: st.Settings().ScanUploads},
++		brk:         guard.NewBreaker(guard.DefaultBreakerConfig()),
++		version:     c.Version,
++		adminToken:  c.AdminToken,
++		startedAt:   time.Now(),
++		identityKey: key,
++		proveLimit:  ipLimiter{max: 60},
+ 	}
+ }
+ 
+@@ -319,7 +316,7 @@
+ 
+ // Start 启动 HTTP 服务与 UDP 发现应答。
+ //
+-// binds 包含 ZeroTier 网卡 IP（对网络成员）和 127.0.0.1
++// binds 一般是两个地址：ZeroTier 网卡 IP（对网络成员）和 127.0.0.1
+ // （给本机设置界面）。不绑 0.0.0.0 是有意的——万一防火墙规则被清掉，
+ // 服务也不会顺带暴露到办公网或公网上。
+ func (s *Server) Start(binds []string, apiPort, discoveryPort int) error {
+@@ -356,9 +353,21 @@
+ 		return fmt.Errorf("全部监听地址都启动失败，端口 %d 可能被占用", apiPort)
+ 	}
+ 
+-	s.setListenAddrs(started)
+-
+-	if err := s.startDiscovery(apiPort, discoveryPort); err != nil {
++	// 对外地址取第一个非回环的，状态页和发现应答用它
++	for _, ip := range started {
++		if ip != "127.0.0.1" {
++			s.SetListenIP(ip)
++			break
++		}
++	}
++	if s.ListenIP() == "" {
++		s.SetListenIP(started[0])
++	}
++	s.mu.Lock()
++	s.listenAddrs = append([]string(nil), started...)
++	s.mu.Unlock()
++
++	if err := s.startDiscovery(s.ListenIP(), apiPort, discoveryPort); err != nil {
+ 		log.Println("UDP 发现服务启动失败（用户端需手填 IP）:", err)
+ 	}
+ 	return nil
+@@ -372,7 +381,6 @@
+ 	if s.httpSrv == nil {
+ 		return fmt.Errorf("服务还没启动")
+ 	}
+-	hs := s.httpSrv
+ 	want := map[string]bool{}
+ 	for _, ip := range binds {
+ 		want[ip] = true
+@@ -403,29 +411,26 @@
+ 		log.Printf("开始在 %s:%d 监听", ip, apiPort)
+ 		keep = append(keep, ln)
+ 		addrs = append(addrs, ip)
+-		have[ip] = true
+ 		go func(l net.Listener) {
+-			if err := hs.Serve(l); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
++			if err := s.httpSrv.Serve(l); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
+ 				log.Println("HTTP 服务退出:", err)
+ 			}
+ 		}(ln)
+ 	}
+ 	s.listeners = keep
+-	s.setListenAddrs(addrs)
++	s.mu.Lock()
++	s.listenAddrs = addrs
++	if !want[s.listenIP] {
++		s.listenIP = ""
++		for _, ip := range addrs {
++			if ip != "127.0.0.1" {
++				s.listenIP = ip
++				break
++			}
++		}
++	}
++	s.mu.Unlock()
+ 	return nil
+-}
+-
+-func (s *Server) setListenAddrs(addrs []string) {
+-	s.mu.Lock()
+-	defer s.mu.Unlock()
+-	s.listenAddrs = addrs
+-	s.listenIP = ""
+-	for _, ip := range addrs {
+-		s.listenIP = ip
+-		if ip != "127.0.0.1" {
+-			break
+-		}
+-	}
+ }
+ 
+ func listenerIP(l net.Listener) string {
+@@ -456,7 +461,6 @@
+ 		_ = l.Close()
+ 	}
+ 	s.listeners = nil
+-	s.setListenAddrs(nil)
+ }
+ 
+ // RestartListen 停掉当前监听再按新地址启动，用于 ZeroTier 事后分到 IP。
+@@ -464,6 +468,10 @@
+ 	s.listenMu.Lock()
+ 	defer s.listenMu.Unlock()
+ 	s.stopInner()
++	s.mu.Lock()
++	s.listenIP = ""
++	s.listenAddrs = nil
++	s.mu.Unlock()
+ 	return s.Start(binds, apiPort, discoveryPort)
+ }
+ 
+--- a/internal/store/catalog.go
++++ b/internal/store/catalog.go
+@@ -1,9 +1,7 @@
+ package store
+ 
+ import (
+-	"context"
+ 	"io/fs"
+-	"maps"
+ 	"os"
+ 	"path/filepath"
+ 	"strconv"
+@@ -23,11 +21,8 @@
+ 	Rel         string
+ 	Name        string
+ 	IsDir       bool
+-	ProjectRoot bool
+ 	FileID      string
+ 	AccountID   int
+-	searchName  string
+-	searchPath  string
+ }
+ 
+ type catalogJob struct {
+@@ -38,81 +33,54 @@
+ }
+ 
+ type catalogState struct {
+-	mu                sync.Mutex
+-	rev               int
+-	items             []CatalogItem
+-	regularGeneration uint64
+-	scanItems         map[string][]CatalogItem
+-	scanGenerations   map[string]uint64
+-	scanPending       map[string]struct{}
+-	fullPending       bool
+-	fullRunning       bool
+-	refreshWake       chan struct{}
+-	refreshIdle       chan struct{}
++	mu    sync.Mutex
++	rev   int
++	items []CatalogItem
+ }
+ 
+ func (s *Store) startCatalog() {
+ 	s.catCh = make(chan catalogJob, 64)
+-	s.catCtx, s.catCancel = context.WithCancel(context.Background())
+-	s.catalog.rev = 1
+-	s.catalog.scanItems = make(map[string][]CatalogItem)
+-	s.catalog.scanGenerations = make(map[string]uint64)
+-	s.catalog.scanPending = make(map[string]struct{})
+-	s.catalog.refreshWake = make(chan struct{}, 1)
+ 	go s.catalogLoop()
+-	go s.catalogRefreshLoop()
+-	go s.catalogRefreshTicker(catalogRefreshInterval)
+ }
+ 
+ func (s *Store) catalogLoop() {
+-	for {
+-		select {
+-		case <-s.catCtx.Done():
+-			return
+-		case job := <-s.catCh:
+-			s.runCatalogJob(job)
+-		}
+-	}
+-}
+-
+-func (s *Store) runCatalogJob(job catalogJob) {
+-	switch job.op {
+-	case "project":
+-		s.refreshCatalogProject(job.id)
+-	case "drop":
+-		s.dropCatalogProject(job.id)
+-	case "share":
+-		s.refreshCatalogShare(job.id)
+-	case "dropShare":
+-		s.dropCatalogShare(job.id)
+-	case "drive":
+-		s.refreshCatalogDrive(job.account)
+-	case "sync":
+-		close(job.done)
++	for job := range s.catCh {
++		switch job.op {
++		case "rebuild":
++			s.rebuildCatalog()
++		case "project":
++			s.refreshCatalogProject(job.id)
++		case "drop":
++			s.dropCatalogProject(job.id)
++		case "share":
++			s.refreshCatalogShare(job.id)
++		case "scan":
++			s.refreshCatalogScan(job.id)
++		case "dropShare":
++			s.dropCatalogShare(job.id)
++		case "drive":
++			s.refreshCatalogDrive(job.account)
++		case "sync":
++			if job.done != nil {
++				close(job.done)
++			}
++		}
+ 	}
+ }
+ 
+ func (s *Store) noteCatalog(job catalogJob) {
+-	if s == nil || s.catCtx == nil || s.catCtx.Err() != nil {
+-		return
+-	}
+-	s.catalog.mu.Lock()
+-	s.catalog.regularGeneration++
+-	s.catalog.mu.Unlock()
++	if s == nil || s.catCh == nil {
++		return
++	}
+ 	select {
+ 	case s.catCh <- job:
+ 	default:
+-		go func() {
+-			select {
+-			case s.catCh <- job:
+-			case <-s.catCtx.Done():
+-			}
+-		}()
++		go func() { s.catCh <- job }()
+ 	}
+ }
+ 
+ func (s *Store) noteCatalogRebuild() {
+-	s.scheduleCatalogRefresh(true)
++	s.noteCatalog(catalogJob{op: "rebuild"})
+ }
+ 
+ func (s *Store) noteCatalogProject(id string) {
+@@ -141,13 +109,7 @@
+ 		return
+ 	}
+ 	s.scanCounts.invalidate(id)
+-	s.scheduleScanRefresh(id, false, true)
+-}
+-
+-// noteCatalogScanRebind retires results from a previous root immediately.
+-func (s *Store) noteCatalogScanRebind(id string) {
+-	s.scanCounts.invalidate(id)
+-	s.scheduleScanRefresh(id, true, true)
++	s.noteCatalog(catalogJob{op: "scan", id: id})
+ }
+ 
+ func (s *Store) noteCatalogDropShare(id string) {
+@@ -155,7 +117,6 @@
+ 		return
+ 	}
+ 	s.scanCounts.invalidate(id)
+-	s.scheduleScanRefresh(id, true, false)
+ 	s.noteCatalog(catalogJob{op: "dropShare", id: id})
+ }
+ 
+@@ -168,32 +129,15 @@
+ 
+ // SyncCatalog 等到此前排进队列的目录更新做完。测试用来避免和后台更新赛跑。
+ func (s *Store) SyncCatalog() {
+-	if s == nil || s.catCtx == nil {
++	if s == nil || s.catCh == nil {
+ 		return
+ 	}
+ 	done := make(chan struct{})
+-	select {
+-	case s.catCh <- catalogJob{op: "sync", done: done}:
+-	case <-s.catCtx.Done():
+-		return
+-	}
+-	select {
+-	case <-done:
+-	case <-s.catCtx.Done():
+-		return
+-	}
+-	s.catalog.mu.Lock()
+-	idle := s.catalog.refreshIdle
+-	s.catalog.mu.Unlock()
+-	if idle != nil {
+-		select {
+-		case <-idle:
+-		case <-s.catCtx.Done():
+-		}
+-	}
+-}
+-
+-// CatalogRev 当前目录快照的版本。后台建立索引时先使用已发布的快照。
++	s.catCh <- catalogJob{op: "sync", done: done}
++	<-done
++}
++
++// CatalogRev 当前目录版本。0 表示还没建好。
+ func (s *Store) CatalogRev() int {
+ 	if s == nil {
+ 		return 0
+@@ -205,55 +149,32 @@
+ 
+ // CatalogFor 返回这个人能看见的目录。网盘只含本人已验证账号。
+ func (s *Store) CatalogFor(d *Device) (int, []CatalogItem) {
+-	access := s.catalogAccess(d)
+-	rev, items, scanItems := s.catalogSnapshot()
++	driveOn := s.Settings().DriveOn()
++	acc := 0
++	if d != nil {
++		acc = d.VerifiedAccountID()
++	}
++	s.catalog.mu.Lock()
++	defer s.catalog.mu.Unlock()
+ 	out := make([]CatalogItem, 0)
+-	for _, it := range items {
+-		if access.sees(it) {
++	for _, it := range s.catalog.items {
++		if it.Kind == "drive" {
++			if !driveOn || acc <= 0 || it.AccountID != acc {
++				continue
++			}
+ 			out = append(out, it)
+-		}
+-	}
+-	for shareID, entries := range scanItems {
+-		if access.seesShare(shareID) {
+-			out = append(out, entries[:min(len(entries), legacyCatalogScanLimit)]...)
+-		}
+-	}
+-	return rev, out
+-}
+-
+-func (s *Store) catalogSnapshot() (int, []CatalogItem, map[string][]CatalogItem) {
+-	s.catalog.mu.Lock()
+-	defer s.catalog.mu.Unlock()
+-	return s.catalog.rev, s.catalog.items, maps.Clone(s.catalog.scanItems)
+-}
+-
+-type catalogAccess struct {
+-	device    *Device
+-	accountID int
+-	driveOn   bool
+-}
+-
+-func (s *Store) catalogAccess(d *Device) catalogAccess {
+-	access := catalogAccess{device: d, driveOn: s.Settings().DriveOn()}
+-	if d != nil {
+-		access.accountID = d.VerifiedAccountID()
+-	}
+-	return access
+-}
+-
+-func (a catalogAccess) sees(it CatalogItem) bool {
+-	if it.Kind == "drive" {
+-		return a.driveOn && a.accountID > 0 && it.AccountID == a.accountID
+-	}
+-	return a.seesShare(it.ShareID)
+-}
+-
+-func (a catalogAccess) seesShare(id string) bool {
+-	if a.device == nil {
+-		return false
+-	}
+-	p := a.device.Can(id)
+-	return p.Download || p.Upload
++			continue
++		}
++		if d == nil {
++			continue
++		}
++		p := d.Can(it.ShareID)
++		if !p.Download && !p.Upload {
++			continue
++		}
++		out = append(out, it)
++	}
++	return s.catalog.rev, out
+ }
+ 
+ type catalogProj struct {
+@@ -264,6 +185,26 @@
+ 	ProjectName string
+ 	Type        string
+ 	ProjDir     string
++}
++
++func (s *Store) rebuildCatalog() {
++	projects := s.snapshotProjects("")
++	var items []CatalogItem
++	for _, p := range projects {
++		items = append(items, s.walkProject(p)...)
++	}
++	for _, sc := range s.snapshotScans("") {
++		items = append(items, s.walkScan(sc)...)
++	}
++	items = append(items, s.walkAllDrives()...)
++	s.catalog.mu.Lock()
++	s.catalog.items = items
++	if s.catalog.rev == 0 {
++		s.catalog.rev = 1
++	} else {
++		s.catalog.rev++
++	}
++	s.catalog.mu.Unlock()
+ }
+ 
+ func (s *Store) refreshCatalogProject(id string) {
+@@ -347,8 +288,8 @@
+ 	s.catalog.rev++
+ }
+ 
+-// Keep legacy no-query responses bounded per scan share. Keyword search uses the full index.
+-const legacyCatalogScanLimit = 30000
++// catalogScanLimit 单个扫描共享最多收进目录的条数。
++const catalogScanLimit = 30000
+ 
+ type catalogScan struct {
+ 	ShareID   string
+@@ -356,6 +297,14 @@
+ 	Root      string
+ }
+ 
++func (s *Store) refreshCatalogScan(id string) {
++	var fresh []CatalogItem
++	for _, sc := range s.snapshotScans(id) {
++		fresh = append(fresh, s.walkScan(sc)...)
++	}
++	s.replaceShareKind(id, "scan", fresh)
++}
++
+ func (s *Store) dropCatalogShare(id string) {
+ 	s.catalog.mu.Lock()
+ 	defer s.catalog.mu.Unlock()
+@@ -367,6 +316,22 @@
+ 		}
+ 		kept = append(kept, it)
+ 	}
++	s.catalog.items = kept
++	s.catalog.rev++
++}
++
++func (s *Store) replaceShareKind(id, kind string, fresh []CatalogItem) {
++	s.catalog.mu.Lock()
++	defer s.catalog.mu.Unlock()
++	prev := append([]CatalogItem(nil), s.catalog.items...)
++	kept := make([]CatalogItem, 0, len(prev)+len(fresh))
++	for _, it := range prev {
++		if it.Kind == kind && it.ShareID == id {
++			continue
++		}
++		kept = append(kept, it)
++	}
++	kept = append(kept, fresh...)
+ 	s.catalog.items = kept
+ 	s.catalog.rev++
+ }
+@@ -387,40 +352,20 @@
+ 	return out
+ }
+ 
+-func collectScanCatalog(ctx context.Context, sc catalogScan) ([]CatalogItem, error) {
++func (s *Store) walkScan(sc catalogScan) []CatalogItem {
++	root := sc.Root
+ 	var out []CatalogItem
+-	err := walkScanCatalog(ctx, sc, func(it CatalogItem) bool {
+-		out = append(out, it)
+-		return true
+-	})
+-	if err != nil {
+-		return nil, err
+-	}
+-	return prepareCatalogItems(out), nil
+-}
+-
+-func walkScanCatalog(ctx context.Context, sc catalogScan, visit func(CatalogItem) bool) error {
+-	if err := ctx.Err(); err != nil {
+-		return err
+-	}
+-	root := sc.Root
+-	return filepath.WalkDir(root, func(fp string, d fs.DirEntry, err error) error {
+-		if err := ctx.Err(); err != nil {
+-			return err
++	_ = filepath.WalkDir(root, func(fp string, d fs.DirEntry, err error) error {
++		if len(out) >= catalogScanLimit {
++			return filepath.SkipAll
++		}
++		if err != nil {
++			if d != nil && d.IsDir() {
++				return filepath.SkipDir
++			}
++			return nil
+ 		}
+ 		if fp == root {
+-			if err != nil {
+-				return err
+-			}
+-			if !d.IsDir() {
+-				return ErrScanPath
+-			}
+-			return nil
+-		}
+-		if err != nil && d != nil && d.IsDir() {
+-			return filepath.SkipDir
+-		}
+-		if err != nil {
+ 			return nil
+ 		}
+ 		name := d.Name()
+@@ -451,15 +396,14 @@
+ 			return nil
+ 		}
+ 		parent, base := splitNamePath(norm)
+-		if !visit(CatalogItem{
++		out = append(out, CatalogItem{
+ 			Kind: "scan", ShareID: sc.ShareID, ShareName: sc.ShareName,
+ 			Rel: parent, Name: base, IsDir: d.IsDir(),
+ 			FileID: EncodeScanID(sc.ShareID, norm),
+-		}) {
+-			return filepath.SkipAll
+-		}
++		})
+ 		return nil
+ 	})
++	return out
+ }
+ 
+ func (s *Store) snapshotProjects(shareID string) []catalogProj {
+@@ -490,15 +434,8 @@
+ 
+ func (s *Store) walkProject(p catalogProj) []CatalogItem {
+ 	root := s.projectDisk(p)
+-	out := []CatalogItem{{
+-		Kind: "project", ShareID: p.ShareID, ShareName: p.ShareName,
+-		ProjectID: p.ProjectID, ProjectName: p.ProjectName, Type: p.Type,
+-		Name: p.ProjectName, IsDir: true, ProjectRoot: true,
+-	}}
++	var out []CatalogItem
+ 	_ = filepath.WalkDir(root, func(fp string, d fs.DirEntry, err error) error {
+-		if s.catCtx.Err() != nil {
+-			return filepath.SkipAll
+-		}
+ 		if err != nil {
+ 			if d != nil && d.IsDir() {
+ 				return filepath.SkipDir
+@@ -539,7 +476,7 @@
+ 		}
+ 		return nil
+ 	})
+-	return prepareCatalogItems(out)
++	return out
+ }
+ 
+ func projectCatalogItem(p catalogProj, parts []string, isDir bool) (CatalogItem, bool) {
+@@ -600,9 +537,6 @@
+ 	}
+ 	var out []CatalogItem
+ 	_ = filepath.WalkDir(root, func(fp string, d fs.DirEntry, walkErr error) error {
+-		if s.catCtx.Err() != nil {
+-			return filepath.SkipAll
+-		}
+ 		if walkErr != nil {
+ 			return nil
+ 		}
+@@ -630,5 +564,5 @@
+ 		})
+ 		return nil
+ 	})
+-	return prepareCatalogItems(out)
+-}
++	return out
++}
+--- a/internal/store/catalog_query.go
++++ /dev/null
+@@ -1,133 +0,0 @@
+-package store
+-
+-import (
+-	"cmp"
+-	"context"
+-	"slices"
+-	"sort"
+-	"strings"
+-)
+-
+-const catalogQueryLimit = 30
+-
+-// QueryCatalog returns at most 30 ranked entries from the published snapshot.
+-func (s *Store) QueryCatalog(ctx context.Context, d *Device, query string) (int, []CatalogItem, error) {
+-	query = strings.ToLower(strings.TrimSpace(query))
+-	if query == "" {
+-		return s.CatalogRev(), nil, nil
+-	}
+-	access := s.catalogAccess(d)
+-	rev, items, scanItems := s.catalogSnapshot()
+-
+-	// Catalog updates replace the item slice instead of mutating it, so this
+-	// query does not block catalog refresh while comparing names or walking roots.
+-	results := make([]rankedCatalogItem, 0, catalogQueryLimit)
+-	for _, item := range items {
+-		if err := ctx.Err(); err != nil {
+-			return rev, nil, err
+-		}
+-		if access.sees(item) {
+-			results = addCatalogMatch(results, item, query)
+-		}
+-	}
+-	for shareID, entries := range scanItems {
+-		if !access.seesShare(shareID) {
+-			continue
+-		}
+-		for _, item := range entries {
+-			if err := ctx.Err(); err != nil {
+-				return rev, nil, err
+-			}
+-			results = addCatalogMatch(results, item, query)
+-		}
+-	}
+-	if err := ctx.Err(); err != nil {
+-		return rev, nil, err
+-	}
+-	out := make([]CatalogItem, len(results))
+-	for i := range results {
+-		out[i] = results[i].item
+-	}
+-	return rev, out, nil
+-}
+-
+-type rankedCatalogItem struct {
+-	item CatalogItem
+-	path string
+-	rank int
+-}
+-
+-func addCatalogMatch(results []rankedCatalogItem, item CatalogItem, query string) []rankedCatalogItem {
+-	name, path := item.searchName, item.searchPath
+-	if path == "" {
+-		name, path = strings.ToLower(item.Name), strings.ToLower(catalogPath(item))
+-	}
+-	var rank int
+-	switch {
+-	case name == query:
+-		rank = 4
+-	case strings.HasPrefix(name, query):
+-		rank = 3
+-	case strings.Contains(name, query):
+-		rank = 2
+-	case strings.Contains(path, query):
+-		rank = 1
+-	default:
+-		return results
+-	}
+-	if len(results) == catalogQueryLimit && rank < results[len(results)-1].rank {
+-		return results
+-	}
+-	candidate := rankedCatalogItem{item: item, path: path, rank: rank}
+-	index := sort.Search(len(results), func(i int) bool {
+-		return compareCatalogMatches(candidate, results[i]) < 0
+-	})
+-	if index >= catalogQueryLimit {
+-		return results
+-	}
+-	if len(results) == catalogQueryLimit {
+-		copy(results[index+1:], results[index:])
+-		results[index] = candidate
+-		return results
+-	}
+-	return slices.Insert(results, index, candidate)
+-}
+-
+-func compareCatalogMatches(a, b rankedCatalogItem) int {
+-	if rank := cmp.Compare(b.rank, a.rank); rank != 0 {
+-		return rank
+-	}
+-	if a.item.IsDir != b.item.IsDir {
+-		if a.item.IsDir {
+-			return -1
+-		}
+-		return 1
+-	}
+-	return cmp.Or(strings.Compare(a.path, b.path), strings.Compare(a.item.Name, b.item.Name), strings.Compare(a.item.FileID, b.item.FileID),
+-		strings.Compare(a.item.ProjectID, b.item.ProjectID), strings.Compare(a.item.ShareID, b.item.ShareID))
+-}
+-
+-// prepareCatalogItems runs before publishing a snapshot, so a query only
+-// compares strings instead of normalizing the same names and paths repeatedly.
+-func prepareCatalogItems(items []CatalogItem) []CatalogItem {
+-	for i := range items {
+-		items[i].searchName = strings.ToLower(items[i].Name)
+-		items[i].searchPath = strings.ToLower(catalogPath(items[i]))
+-	}
+-	return items
+-}
+-
+-func catalogPath(item CatalogItem) string {
+-	var parts []string
+-	switch {
+-	case item.Kind == "drive":
+-		parts = []string{"我的网盘", item.Rel, item.Name}
+-	case item.Kind == "scan":
+-		parts = []string{item.ShareName, item.Rel, item.Name}
+-	case item.ProjectRoot:
+-		parts = []string{item.ShareName, item.Type, item.Name}
+-	default:
+-		parts = []string{item.ShareName, item.Type, item.ProjectName, item.Category, item.Rel, item.Name}
+-	}
+-	return strings.Join(slices.DeleteFunc(parts, func(part string) bool { return part == "" }), " / ")
+-}
+--- a/internal/store/catalog_refresh.go
++++ /dev/null
+@@ -1,197 +0,0 @@
+-package store
+-
+-import (
+-	"maps"
+-	"time"
+-)
+-
+-const catalogRefreshInterval = 30 * time.Minute
+-
+-// RequestCatalogRefresh schedules one background refresh of the search index.
+-// An active or already queued full refresh satisfies subsequent requests.
+-func (s *Store) RequestCatalogRefresh() {
+-	s.scheduleCatalogRefresh(false)
+-}
+-
+-// CatalogRefreshing reports whether a background refresh is queued or running.
+-func (s *Store) CatalogRefreshing() bool {
+-	if s == nil || s.catCtx == nil || s.catCtx.Err() != nil {
+-		return false
+-	}
+-	s.catalog.mu.Lock()
+-	defer s.catalog.mu.Unlock()
+-	return s.catalog.refreshIdle != nil
+-}
+-
+-func (s *Store) scheduleCatalogRefresh(mutation bool) {
+-	if s == nil || s.catCtx == nil || s.catCtx.Err() != nil {
+-		return
+-	}
+-	s.catalog.mu.Lock()
+-	defer s.catalog.mu.Unlock()
+-	if mutation {
+-		// A restore performed during a previous disk walk needs another pass.
+-		s.catalog.regularGeneration++
+-	} else if s.catalog.fullRunning || s.catalog.fullPending {
+-		return
+-	}
+-	s.catalog.fullPending = true
+-	s.catalog.wakeRefreshLocked()
+-}
+-
+-func (s *Store) scheduleScanRefresh(id string, discard, refresh bool) {
+-	if s == nil || s.catCtx == nil || s.catCtx.Err() != nil {
+-		return
+-	}
+-	s.catalog.mu.Lock()
+-	defer s.catalog.mu.Unlock()
+-	s.catalog.scanGenerations[id]++
+-	if discard {
+-		if _, exists := s.catalog.scanItems[id]; exists {
+-			delete(s.catalog.scanItems, id)
+-			s.catalog.rev++
+-		}
+-	}
+-	if refresh {
+-		s.catalog.scanPending[id] = struct{}{}
+-		s.catalog.wakeRefreshLocked()
+-	} else {
+-		delete(s.catalog.scanPending, id)
+-	}
+-}
+-
+-func (c *catalogState) wakeRefreshLocked() {
+-	if c.refreshIdle == nil {
+-		c.refreshIdle = make(chan struct{})
+-	}
+-	select {
+-	case c.refreshWake <- struct{}{}:
+-	default:
+-	}
+-}
+-
+-func (s *Store) catalogRefreshTicker(interval time.Duration) {
+-	ticker := time.NewTicker(interval)
+-	defer ticker.Stop()
+-	for {
+-		select {
+-		case <-s.catCtx.Done():
+-			return
+-		case <-ticker.C:
+-			s.RequestCatalogRefresh()
+-		}
+-	}
+-}
+-
+-func (s *Store) catalogRefreshLoop() {
+-	for {
+-		select {
+-		case <-s.catCtx.Done():
+-			return
+-		case <-s.catalog.refreshWake:
+-		}
+-		for s.catCtx.Err() == nil {
+-			work, ok := s.takeCatalogRefresh()
+-			if !ok {
+-				break
+-			}
+-			s.runCatalogRefresh(work)
+-		}
+-	}
+-}
+-
+-type catalogRefreshWork struct {
+-	full              bool
+-	regularGeneration uint64
+-	scanGenerations   map[string]uint64
+-	scans             map[string]struct{}
+-}
+-
+-func (s *Store) takeCatalogRefresh() (catalogRefreshWork, bool) {
+-	s.catalog.mu.Lock()
+-	defer s.catalog.mu.Unlock()
+-	if !s.catalog.fullPending && len(s.catalog.scanPending) == 0 {
+-		if s.catalog.refreshIdle != nil {
+-			close(s.catalog.refreshIdle)
+-			s.catalog.refreshIdle = nil
+-		}
+-		return catalogRefreshWork{}, false
+-	}
+-	work := catalogRefreshWork{
+-		full:              s.catalog.fullPending,
+-		regularGeneration: s.catalog.regularGeneration,
+-		scanGenerations:   maps.Clone(s.catalog.scanGenerations),
+-		scans:             s.catalog.scanPending,
+-	}
+-	s.catalog.fullPending = false
+-	s.catalog.fullRunning = work.full
+-	s.catalog.scanPending = make(map[string]struct{})
+-	return work, true
+-}
+-
+-type scannedCatalog struct {
+-	source catalogScan
+-	items  []CatalogItem
+-}
+-
+-func (s *Store) runCatalogRefresh(work catalogRefreshWork) {
+-	var regular []CatalogItem
+-	if work.full {
+-		for _, project := range s.snapshotProjects("") {
+-			if s.catCtx.Err() != nil {
+-				break
+-			}
+-			regular = append(regular, s.walkProject(project)...)
+-		}
+-		if s.catCtx.Err() == nil {
+-			regular = append(regular, s.walkAllDrives()...)
+-		}
+-	}
+-
+-	var scans []scannedCatalog
+-	for _, scan := range s.snapshotScans("") {
+-		if s.catCtx.Err() != nil {
+-			break
+-		}
+-		if _, pending := work.scans[scan.ShareID]; !work.full && !pending {
+-			continue
+-		}
+-		items, err := collectScanCatalog(s.catCtx, scan)
+-		if err == nil {
+-			scans = append(scans, scannedCatalog{source: scan, items: items})
+-		}
+-	}
+-	s.publishCatalogRefresh(work, regular, scans)
+-}
+-
+-func (s *Store) publishCatalogRefresh(work catalogRefreshWork, regular []CatalogItem, scans []scannedCatalog) {
+-	// Bindings and index mutations must still match the snapshots captured
+-	// before doing disk work. Move/rebind/delete paths take these locks in the
+-	// same order.
+-	s.mu.RLock()
+-	defer s.mu.RUnlock()
+-	s.catalog.mu.Lock()
+-	defer s.catalog.mu.Unlock()
+-	s.catalog.fullRunning = false
+-	if s.catCtx.Err() != nil {
+-		return
+-	}
+-	changed := false
+-	if work.full && s.catalog.regularGeneration == work.regularGeneration {
+-		s.catalog.items = regular
+-		changed = true
+-	}
+-	for _, scan := range scans {
+-		source := scan.source
+-		current, err := s.shareByIDLocked(source.ShareID)
+-		if err != nil || !current.IsScan() || current.ExternalPath != source.Root || current.Name != source.ShareName ||
+-			s.catalog.scanGenerations[source.ShareID] != work.scanGenerations[source.ShareID] {
+-			continue
+-		}
+-		s.catalog.scanItems[source.ShareID] = scan.items
+-		changed = true
+-	}
+-	if changed {
+-		s.catalog.rev++
+-	}
+-}
+--- a/internal/store/scan.go
++++ b/internal/store/scan.go
+@@ -116,17 +116,11 @@
+ 			return nil, fmt.Errorf("目录已被扫描共享「%s」绑定", x.Name)
+ 		}
+ 	}
+-	old := sh.ExternalPath
+ 	sh.ExternalPath = abs
+ 	if err := s.save(); err != nil {
+-		sh.ExternalPath = old
+-		return nil, err
+-	}
+-	if samePath(old, abs) {
+-		s.noteCatalogScan(id)
+-	} else {
+-		s.noteCatalogScanRebind(id)
+-	}
++		return nil, err
++	}
++	s.noteCatalogScan(id)
+ 	return sh, nil
+ }
+ 
+--- a/internal/store/sqlite.go
++++ b/internal/store/sqlite.go
+@@ -224,13 +224,7 @@
+ 
+ // Close 关闭元数据库。重复调用没有副作用。
+ func (s *Store) Close() error {
+-	if s == nil {
+-		return nil
+-	}
+-	if s.catCancel != nil {
+-		s.catCancel()
+-	}
+-	if s.db == nil {
++	if s == nil || s.db == nil {
+ 		return nil
+ 	}
+ 	err := s.db.Close()
+--- a/internal/store/store.go
++++ b/internal/store/store.go
+@@ -9,7 +9,6 @@
+ package store
+ 
+ import (
+-	"context"
+ 	"crypto/rand"
+ 	"database/sql"
+ 	"encoding/hex"
+@@ -199,11 +198,9 @@
+ 	taskMu    sync.Mutex
+ 	taskCache map[string]*ProjectTasks
+ 
+-	// 文件名目录的后台任务在项目库关闭时取消。
+-	catCh     chan catalogJob
+-	catCtx    context.Context
+-	catCancel context.CancelFunc
+-	catalog   catalogState
++	// catCh 串行更新文件名目录。只在 Open 之后使用。
++	catCh   chan catalogJob
++	catalog catalogState
+ 
+ 	scanCounts scanCountCache
+ }
+@@ -240,6 +237,7 @@
+ 	}
+ 	s.startCatalog()
+ 	s.noteCatalogRebuild()
++	s.SyncCatalog()
+ 	return s, nil
+ }
+ 

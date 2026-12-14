@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -9,6 +11,46 @@ import (
 	"pinming-projects/internal/panel"
 	"pinming-projects/internal/proto"
 )
+
+func (a *App) isTabAccountProven() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.tabAccountProven
+}
+
+func (a *App) resetTabAccountProof() {
+	a.mu.Lock()
+	a.tabAccountProven = false
+	a.mu.Unlock()
+}
+
+// The storage remembers a verified website identity for a device credential.
+// Verify the identity separately from device approval before exposing a fresh tab.
+func (a *App) verifyTabAccount() error {
+	if a.tabManager == nil || a.isTabAccountProven() {
+		return nil
+	}
+	me, err := a.cli.Me()
+	if err != nil {
+		return fmt.Errorf("暂时无法确认储存端的账号身份：%w", err)
+	}
+	if me.AccountID != a.tabAccount {
+		if a.tabAccount != 0 {
+			return fmt.Errorf("储存端尚未确认当前账号身份，请稍后刷新")
+		}
+		ctx, cancel := context.WithTimeout(a.workerContext(), stateProbeTimeout)
+		defer cancel()
+		if err := a.cli.ClearIdentityCtx(ctx); err != nil {
+			return fmt.Errorf("无法清理该设备在储存端的旧账号身份：%w", err)
+		}
+		me = proto.Me{Role: proto.RoleUnverified}
+	}
+	a.setMe(me)
+	a.mu.Lock()
+	a.tabAccountProven = true
+	a.mu.Unlock()
+	return nil
+}
 
 // 身份票 24 小时有效，用满 6 小时就换；网站暂时不可用时 10 分钟后再试。
 const (
@@ -30,7 +72,7 @@ type identityCache struct {
 func (a *App) identityFor(installID string) *proto.IdentityTicket {
 	installID = strings.TrimSpace(installID)
 	f, err := account.Load()
-	if installID == "" || err != nil || f == nil || f.Token == "" || f.User.ID <= 0 {
+	if installID == "" || err != nil || f == nil || f.Token == "" || f.User.ID <= 0 || !a.acceptsAccount(f.User.ID) {
 		a.idc.mu.Lock()
 		a.idc.ticket = nil
 		a.idc.mu.Unlock()
@@ -39,6 +81,9 @@ func (a *App) identityFor(installID string) *proto.IdentityTicket {
 	c := &a.idc
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.installID != installID || c.accountID != f.User.ID {
+		c.ticket, c.me, c.gotAt, c.failAt = nil, proto.Me{}, time.Time{}, time.Time{}
+	}
 	if c.installID == installID && c.accountID == f.User.ID {
 		if c.ticket != nil && time.Since(c.gotAt) < identityRenewAfter {
 			return c.ticket

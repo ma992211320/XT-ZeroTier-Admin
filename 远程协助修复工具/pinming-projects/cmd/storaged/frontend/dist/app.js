@@ -194,6 +194,7 @@ function bytesToGB(n) {
 }
 
 function show(page) {
+  if (page !== 'perms') closeDeviceOverlays();
   document.querySelectorAll('.nav button').forEach((b) =>
     b.classList.toggle('on', b.dataset.page === page));
   document.querySelectorAll('.page').forEach((p) =>
@@ -339,25 +340,43 @@ function paintTraffic(v) {
   const t = v && v.traffic;
   const box = $('trafficBox');
   if (!box) return;
-  box.hidden = !(t && t.online_enabled && (t.plans || []).length);
+  const plans = t && t.online_enabled ? t.plans || [] : [];
+  const subs = t && t.subs || [];
+  const renewals = subs.filter((s) => s.auto_renew);
+  const hasRenewal = Boolean(t && t.auto_renew) || renewals.length > 0;
+  box.hidden = !(plans.length || subs.length || hasRenewal);
   if (box.hidden) return;
-  $('trafficPlans').innerHTML = t.plans.map((p) => `<div class="plan">
-      <div class="plan-gb">上传 ${p.up_gb} GB + 下载 ${p.down_gb} GB</div>
-      <div class="plan-price">¥${money(p.price)}<small>/月</small></div>
-      <div class="row" style="gap:6px;margin:8px 0 0">
-        <button class="btn sm primary" data-traffic="${esc(p.key)}" data-auto="1">包月 ¥${money(p.price)}（自动续费）</button>
-        <button class="btn sm" data-traffic="${esc(p.key)}" data-auto="0">只买本月</button>
+  const current = renewals.length === 1 && plans.find((p) => p.key === renewals[0].plan);
+  const cancelButton = '<button class="btn sm" data-traffic-cancel="1">取消流量包自动续费</button>';
+  $('trafficPlans').innerHTML = plans.map((p) => {
+    const renewing = p === current;
+    const count = subs.filter((s) => s.plan === p.key).length;
+    const badge = count ? ` <span class="pill">本月已购 ${count} 份${renewing ? ' · 自动续费中' : ''}</span>` : '';
+    return `<div class="plan${renewing ? ' on' : ''}">
+      <div class="plan-gb">上传 ${esc(p.up_gb)} GB + 下载 ${esc(p.down_gb)} GB${badge}</div>
+      <div class="plan-price">¥${esc(money(p.price))}<small>/份</small></div>
+      <div class="row traffic-actions">
+        ${renewing ? cancelButton : `<button class="btn sm primary" data-traffic="${esc(p.key)}" data-auto="1">${hasRenewal ? '购买并改续此包' : '购买并自动续费'}</button>`}
+        <button class="btn sm" data-traffic="${esc(p.key)}" data-auto="0">${count ? '本月再购一份' : '只买本月'}</button>
       </div>
-    </div>`).join('') + (t.auto_renew ? '<div class="plan"><button class="btn sm" data-traffic-cancel="1">取消流量包自动续费</button></div>' : '');
-  const bought = (t.subs || []).map((s) => `上传 ${s.up_gb} GB + 下载 ${s.down_gb} GB${s.auto_renew ? '（自动续费）' : ''}`).join('、');
-  $('trafficHint').textContent = (bought ? `本月已买：${bought}。` : '') +
-    `流量包 ${t.month} 月底前有效、可以叠加，月底没用完的作废。只有储存端在线时在用户端「云端」页上传和本机收回这些文件才用流量。当前余额 ¥${v.balance}。`;
+    </div>`;
+  }).join('');
+  // Already-purchased packages may be absent from the current sales catalog.
+  const unlisted = subs.filter((s) => !plans.some((p) => p.key === s.plan));
+  const fallback = $('trafficRenewal');
+  fallback.hidden = !(hasRenewal && !current);
+  fallback.innerHTML = fallback.hidden ? '' : `<span>本机流量包已开启自动续费</span>${cancelButton}`;
+  const bought = unlisted.map((s) => `上传 ${s.up_gb} GB + 下载 ${s.down_gb} GB${s.auto_renew ? '（自动续费中）' : ''}`).join('、');
+  $('trafficHint').textContent = (bought ? `本月另已购：${bought}。` : '') +
+    `流量包可叠加，本月额度用至 ${t.month} 月底。储存端在线时，用户端在「云端」页上传、储存端收回这些文件会计入流量。扫描共享的云端副本只计入存储容量。当前余额 ¥${v.balance}。`;
   $('trafficPlans').querySelectorAll('[data-traffic]').forEach((b) => {
     b.onclick = () => {
       const p = t.plans.find((x) => x.key === b.dataset.traffic);
       const auto = b.dataset.auto === '1';
-      openDlg(auto ? '包月流量包' : '购买流量包', '', `<p>购买云端流量包 <b>上传 ${p.up_gb} GB + 下载 ${p.down_gb} GB</b>，扣 <b>¥${money(p.price)}</b>，${esc(t.month)} 月底前有效。</p>` +
-        (auto ? '<p class="hint">以后每月 1 号自动从账户余额扣费，余额不够就停，随时可以取消。</p>' : '<p class="hint">不自动续费。</p>'), async () => {
+      const renewal = auto
+        ? (hasRenewal ? '从下月起改为每月 1 号续购此包，原流量包停止续费。' : '从下月起每月 1 号自动续购此包，余额不足时停止续费。')
+        : (hasRenewal ? '本次只加购本月一份，原流量包继续按原约定续费。' : '本次只买本月一份，到月底结束。');
+      openDlg(auto ? '购买并自动续费' : '购买本月流量包', '', `<p>本月新增一份 <b>上传 ${esc(p.up_gb)} GB + 下载 ${esc(p.down_gb)} GB</b>，立即扣 <b>¥${esc(money(p.price))}</b>，${esc(t.month)} 月底前有效。</p><p class="hint">${renewal}</p>`, async () => {
         const r = await call(api().CloudBuyTraffic, p.key, auto);
         toast(r.message || '已购买');
         paintCloudPlans(r.view);
@@ -365,8 +384,8 @@ function paintTraffic(v) {
       });
     };
   });
-  const c = $('trafficPlans').querySelector('[data-traffic-cancel]');
-  if (c) c.onclick = () => openDlg('取消自动续费', '', '<p>取消后本月已买的流量包照常用到月底，下月不再自动扣费。</p>', async () => {
+  const c = box.querySelector('[data-traffic-cancel]');
+  if (c) c.onclick = () => openDlg('取消流量包自动续费', '', '<p>这台储存端本月已购的流量包可用到月底。取消后，下月停止自动续购流量包。</p>', async () => {
     const r = await call(api().CloudCancelTraffic);
     toast(r.message || '已取消');
     paintCloudPlans(r.view);
@@ -706,13 +725,14 @@ async function loadShares() {
   const rows = state.shares.map((s, i) => {
     const scan = s.kind === 'scan';
     const mid = scan
-      ? `<span class="mono">${esc(s.externalPath || '')}</span>`
+      ? `<span class="mono">${esc(s.externalPath || '')}</span><div class="hint" data-scan-cloud-status>正在获取云端状态…</div>`
       : `<div class="share-cats">
            <div><span class="hint">业务类型</span> ${(s.types && s.types.length) ? catPills(s.types) : '<span class="type-none">未分类</span>'}</div>
            <div><span class="hint">项目分类</span> ${catPills(s.categories)}</div>
          </div>`;
     const more = scan
-      ? `<button type="button" data-act="rebind">更换路径</button>
+      ? `<button type="button" data-act="scancloud" disabled>云端</button>
+          <button type="button" data-act="rebind">更换路径</button>
           <button type="button" class="danger" data-act="del">删除</button>`
       : `<button type="button" data-act="types">改业务类型</button>
           <button type="button" data-act="edit">改分类</button>
@@ -752,6 +772,7 @@ async function loadShares() {
     if (act === 'rename') return renameShare(sh);
     if (act === 'keep') return editKeepVer(sh);
     if (act === 'nocreate') return toggleShareNoCreate(sh);
+    if (act === 'scancloud') return toggleScanCloud(sh);
     if (act === 'rebind') return rebindScanShare(sh);
     if (act === 'open') {
       if (sh.kind === 'scan') return openScanShare(sh);
@@ -793,6 +814,75 @@ async function loadShares() {
   });
   renderProjectTable();
   loadCloudRetain();
+  refreshScanCloud();
+}
+
+
+let scanCloudShares = new Set();
+let scanCloudRequest = 0;
+let scanCloudLoading = false;
+function scanCloudStatus(view, id, enabled) {
+  if (!view) return '云端状态不可用';
+  if (!enabled) return view.enabled ? '云端未开启' : '云端服务未开通';
+  const published = !!(view.active_snapshots && view.active_snapshots[id]);
+  const previous = published ? ' · 已发布版本可用' : '';
+  const service = view.service_state;
+  if (service === '已停止') return '储存端服务已停止，请到「本机」启动服务' + previous;
+  if (service === 'StartPending') return '储存端服务正在启动' + previous;
+  if (service === 'StopPending') return '储存端服务正在停止' + previous;
+  if (service === '未安装' || service === 'Unknown') return '无法确认储存端服务状态，请查看「本机」' + previous;
+
+  const p = view.progress && view.progress[id];
+  if (!p || p.state === 'pending') {
+    if (published) return '云端目录已发布 · 等待本机进度';
+    const since = p && Date.parse(p.updated);
+    if (since > 0 && Date.now() - since >= 120000) {
+      return '后台尚未报告首次盘点进度，请查看「本机」服务状态和服务日志';
+    }
+    return '已开启云端 · 等待后台开始首次盘点';
+  }
+  switch (p.state) {
+    case 'scanning': return '正在盘点本地目录 · 已检查 ' + p.count + ' 项' + previous;
+    case 'syncing': return '正在同步到云端 · ' + p.ready + ' / ' + p.count + ' 项' + previous;
+    case 'verifying': return '正在复核本地目录 · 已检查 ' + p.ready + ' 项' + previous;
+    case 'ready': return published ? '云端已同步 · ' + p.count + ' 项' : '等待网站确认目录已发布';
+    case 'failed': return '云端同步待重试 · ' + p.detail + previous;
+    case 'status_unavailable': return '无法读取本地同步进度，请检查项目库的访问权限或服务日志' + previous;
+    default: return '本地同步进度状态无法识别' + previous;
+  }
+}
+function showScanCloud(v) {
+  scanCloudShares = new Set(v && v.retain_shares || []);
+  $('shareRows').querySelectorAll('tr[data-id]').forEach(row => {
+    const button = row.querySelector('[data-act="scancloud"]');
+    const status = row.querySelector('[data-scan-cloud-status]');
+    if (!button || !status) return;
+    const id = row.dataset.id;
+    const enabled = scanCloudShares.has(id);
+    button.disabled = !v || (!v.enabled && !enabled);
+    button.textContent = enabled ? '关闭云端' : '开启云端';
+    status.textContent = scanCloudStatus(v, id, enabled);
+  });
+}
+async function refreshScanCloud() {
+  if (scanCloudLoading || typeof api().ScanCloudState !== 'function' || !$('shareRows').querySelector('[data-act="scancloud"]')) return;
+  scanCloudLoading = true;
+  const serial = ++scanCloudRequest;
+  let view = null;
+  try { view = await api().ScanCloudState(); } catch (_) {} finally { scanCloudLoading = false; }
+  if (serial === scanCloudRequest) showScanCloud(view);
+}
+async function toggleScanCloud(sh) {
+  const on = !scanCloudShares.has(sh.id);
+  const run = async () => {
+    ++scanCloudRequest;
+    try {
+      const view = await call(api().SetScanCloudRetain, sh.id, on);
+      showScanCloud(view);
+    } catch (_) { await refreshScanCloud(); }
+  };
+  if (on) return run();
+  openDlg('关闭扫描共享云端', '', '<p>关闭后成员将无法从云端访问此共享，云端副本将被清理。本机原文件保留。</p>', run);
 }
 
 async function loadCloudRetain() {
@@ -822,6 +912,11 @@ function closeProjMenu() {
   if (m) m.remove();
 }
 
+function positionPopup(popup, x, y) {
+  popup.style.left = Math.max(4, Math.min(x, window.innerWidth - popup.offsetWidth - 4)) + 'px';
+  popup.style.top = Math.max(4, Math.min(y, window.innerHeight - popup.offsetHeight - 4)) + 'px';
+}
+
 // 项目右键菜单
 function openProjMenu(ev, p) {
   ev.preventDefault();
@@ -836,10 +931,7 @@ function openProjMenu(ev, p) {
   m.className = 'more-menu ctx-menu';
   m.innerHTML = items.map(([k, t]) => `<button type="button" data-k="${k}"${k === 'cloudOff' ? ' class="danger"' : ''}>${t}</button>`).join('');
   document.body.appendChild(m);
-  const w = m.offsetWidth;
-  const h = m.offsetHeight;
-  m.style.left = Math.min(ev.clientX, window.innerWidth - w - 4) + 'px';
-  m.style.top = Math.min(ev.clientY, window.innerHeight - h - 4) + 'px';
+  positionPopup(m, ev.clientX, ev.clientY);
   m.querySelectorAll('button').forEach((b) => {
     b.onclick = () => {
       closeProjMenu();
@@ -1396,18 +1488,112 @@ async function loadMembersInfo() {
     : '';
 }
 
+const deviceRemarkFields = [
+  ['name', '名称', 80],
+  ['company', '公司', 120],
+  ['branch', '分公司', 120],
+  ['phone', '电话', 50],
+  ['other', '其他信息', 1000],
+];
+
+function deviceRemarkItems(d) {
+  const remark = d.remark || {};
+  return deviceRemarkFields.filter(([key]) => remark[key]);
+}
+
+function hideDeviceRemarkTip() {
+  $('deviceRemarkTip').hidden = true;
+}
+
+function closeDeviceMenu() {
+  $('deviceMenu').hidden = true;
+}
+
+function closeDeviceOverlays() {
+  closeDeviceMenu();
+  hideDeviceRemarkTip();
+}
+
+function showDeviceRemarkTip(d, x, y) {
+  if (!$('deviceMenu').hidden || !$('dlgMask').hidden) return;
+  const rows = deviceRemarkItems(d).map(([key, label]) =>
+    `<dt>${label}</dt><dd${key === 'other' ? ' class="remark-other"' : ''}>${esc(d.remark[key])}</dd>`);
+  if (!rows.length) return;
+  const tip = $('deviceRemarkTip');
+  tip.innerHTML = `<dl>${rows.join('')}</dl>`;
+  tip.hidden = false;
+  positionPopup(tip, x + 14, y + 16);
+}
+
+function openDeviceMenu(d, x, y) {
+  if (typeof api().SetDeviceRemark !== 'function') return;
+  hideDeviceRemarkTip();
+  const menu = $('deviceMenu');
+  menu.dataset.device = d.id;
+  menu.hidden = false;
+  positionPopup(menu, x, y);
+  $('btnDeviceRemark').focus();
+}
+
+function editDeviceRemark(d) {
+  const remark = d.remark || {};
+  const fields = deviceRemarkFields.map(([key, label, limit]) => {
+    const value = esc(remark[key] || '');
+    const control = key === 'other'
+      ? `<textarea id="deviceRemark-${key}" rows="4" maxlength="${limit}">${value}</textarea>`
+      : `<input id="deviceRemark-${key}" type="${key === 'phone' ? 'tel' : 'text'}" maxlength="${limit}" value="${value}" />`;
+    return `<label for="deviceRemark-${key}"><span>${label}</span>${control}</label>`;
+  }).join('');
+  openDlg('设备备注', d.machine || d.displayName, `<div class="device-remark-form">${fields}</div>`, async () => {
+    const updated = {};
+    for (const [key] of deviceRemarkFields) updated[key] = $(`deviceRemark-${key}`).value.trim();
+    $('dlgOk').disabled = true;
+    $('dlgCancel').disabled = true;
+    try {
+      await call(api().SetDeviceRemark, d.id, updated);
+      await loadDevices();
+      toast('设备备注已保存');
+    } finally {
+      $('dlgOk').disabled = false;
+      $('dlgCancel').disabled = false;
+    }
+  });
+  $('dlgOk').textContent = '保存';
+  $('deviceRemark-name').focus();
+}
+
+$('btnDeviceRemark').onclick = () => {
+  const d = state.devices.find((device) => device.id === $('deviceMenu').dataset.device);
+  closeDeviceMenu();
+  if (d) editDeviceRemark(d);
+};
+document.addEventListener('click', closeDeviceMenu);
+document.addEventListener('scroll', closeDeviceOverlays, true);
+window.addEventListener('blur', closeDeviceOverlays);
+window.addEventListener('resize', closeDeviceOverlays);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeDeviceOverlays();
+});
+
+let devicesLoadVersion = 0;
 async function loadDevices() {
+  const version = ++devicesLoadVersion;
+  closeDeviceOverlays();
   if (!state.shares.length) await loadShares();
   let list = [];
   try { list = await api().ListDevices(); } catch (e) { list = []; }
-  state.devices = list || [];
+  if (version !== devicesLoadVersion) return;
   await loadMembersInfo();
+  if (version !== devicesLoadVersion) return;
+  state.devices = list || [];
 
   $('devRows').innerHTML = state.devices.map((d) => {
-    const who = d.displayName ? `${esc(d.displayName)}<br><span class="hint">${esc(d.machine)}</span>`
-                              : esc(d.machine);
+    const network = d.zeroTierName ? `<span class="device-zt-name"> · ${esc(d.zeroTierName)}</span>` : '';
+    const machine = `${esc(d.machine)}${network}`;
+    const who = d.displayName ? `${esc(d.displayName)}<br><span class="hint">${machine}</span>` : machine;
+    const described = deviceRemarkItems(d).length ? ' aria-describedby="deviceRemarkTip"' : '';
     return `<tr data-id="${esc(d.id)}">
-      <td>${who}<div class="hint mono">${esc(d.ip || '')}</div></td>
+      <td class="device-name-cell"><span class="device-label" tabindex="0"${described}>${who}</span><div class="hint mono">${esc(d.ip || '')}</div></td>
       <td>
         <span class="tag ${esc(d.status)}">${STATUS_TEXT[d.status] || esc(d.status)}</span>
         ${d.note ? `<div class="hint">${esc(d.note)}</div>` : ''}
@@ -1429,6 +1615,32 @@ async function loadDevices() {
     </tr>`;
   }).join('');
   $('devEmpty').hidden = state.devices.length > 0;
+
+  $('devRows').querySelectorAll('tr').forEach((row, i) => {
+    const d = state.devices[i];
+    const label = row.querySelector('.device-label');
+    row.oncontextmenu = (ev) => {
+      ev.preventDefault();
+      openDeviceMenu(d, ev.clientX, ev.clientY);
+    };
+    label.onkeydown = (ev) => {
+      if (ev.key !== 'ContextMenu' && !(ev.shiftKey && ev.key === 'F10')) return;
+      ev.preventDefault();
+      const rect = label.getBoundingClientRect();
+      openDeviceMenu(d, rect.left, rect.bottom);
+    };
+    label.onmouseenter = (ev) => showDeviceRemarkTip(d, ev.clientX, ev.clientY);
+    label.onmousemove = (ev) => {
+      const tip = $('deviceRemarkTip');
+      if (!tip.hidden) positionPopup(tip, ev.clientX + 14, ev.clientY + 16);
+    };
+    label.onmouseleave = hideDeviceRemarkTip;
+    label.onfocus = () => {
+      const rect = label.getBoundingClientRect();
+      showDeviceRemarkTip(d, rect.right, rect.bottom);
+    };
+    label.onblur = hideDeviceRemarkTip;
+  });
 
   $('devRows').querySelectorAll('button').forEach((b) => {
     b.onclick = () => {
@@ -1898,7 +2110,7 @@ const ACTION_TEXT = {
   'drive-purge-recycle': '清空网盘回收站',
   'upload-blocked': '上传被拦', 'circuit-break': '熔断冻结',
   'device-approved': '批准设备', 'device-revoked': '吊销设备',
-  'device-perms': '改权限', 'guard-lockdown': '目录加固',
+  'device-perms': '改权限', 'device-remark': '编辑设备备注', 'guard-lockdown': '目录加固',
   'service-start': '服务启动',
   move: '移动文件',
   'cloud-archive': '项目存档（关云端）',
@@ -2709,6 +2921,7 @@ document.addEventListener('click', (e) => {
   if (setupIncomplete()) show('wizard');
   else show('overview');
   setInterval(loadOverview, 8000);
+  setInterval(() => { if ($('page-shares').classList.contains('on')) refreshScanCloud(); }, 15000);
   setInterval(loadAccount, 60000);
   // 开机后静默看一眼，之后每分钟再查；有新版就在侧栏留个提示，不打断操作
   api().CheckUpdate && checkUpdate(true).catch(() => {});

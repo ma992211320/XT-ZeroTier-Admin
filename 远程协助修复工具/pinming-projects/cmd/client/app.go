@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -26,31 +27,43 @@ import (
 
 // App 用户端界面的后端。方法全部绑定给前端调用。
 type App struct {
-	ctx context.Context
-	cli *pmclient.Client
-	q   *pmclient.Queue
+	ctx        context.Context
+	cli        *pmclient.Client
+	q          *pmclient.Queue
+	workCtx    context.Context
+	tabs       *storageTabs
+	tabManager *storageTabs
+	tabID      string
+	tabAccount int
 
-	mu       sync.Mutex
-	dropTgt  pmclient.UploadTarget // 当前浏览位置，拖拽文件时用它做落点
-	dropOK   bool
-	dropDesc string
-	healAt   time.Time // 上次按安装 ID 重新找储存端的时间
-	regCache proto.RegisterResp
-	regAt    time.Time
-	regKey   string
-	connOK   bool
+	mu               sync.Mutex
+	dropTgt          pmclient.UploadTarget // 当前浏览位置，拖拽文件时用它做落点
+	dropOK           bool
+	dropDesc         string
+	healAt           time.Time // 上次按安装 ID 重新找储存端的时间
+	regCache         proto.RegisterResp
+	regAt            time.Time
+	regKey           string
+	connOK           bool
+	storageProbe     storageProbeStability
+	tabAccountProven bool
 
-	placeMu   sync.Mutex
-	placeSrv  *placefs.Server
-	placeWarn string
+	placeOps   sync.Mutex
+	placeMu    sync.Mutex
+	placeSrv   *placefs.Server
+	placeScope string
+	placeWarn  string
+
+	placeBootstrap <-chan struct{}
 
 	win *wintray.Session
 
-	drive  *drivesync.Engine
-	lockMu sync.Mutex
-	locked map[string]bool
-	hbOnce sync.Once
-	video  *videoHub
+	drive    *drivesync.Engine
+	scanSync *scanSyncState
+	lockMu   sync.Mutex
+	locked   map[string]bool
+	hbOnce   sync.Once
+	video    *videoHub
 
 	driveSrvOn    bool
 	driveSrvKnown bool
@@ -63,7 +76,12 @@ type App struct {
 
 // NewApp 建界面后端。
 func NewApp(cfg *pmclient.Config) *App {
-	a := &App{cli: pmclient.New(cfg), locked: map[string]bool{}, driveSrvOn: true}
+	return newStorageApp(pmclient.New(cfg), context.Background(), nil)
+}
+
+func newStorageApp(cli *pmclient.Client, workCtx context.Context, slots chan struct{}) *App {
+	a := &App{cli: cli, workCtx: workCtx, locked: map[string]bool{}, driveSrvOn: true}
+	a.scanSync = newScanSyncState(filepath.Join(filepath.Dir(pmclient.ConfigPath()), "scan-sync"))
 	a.video = newVideoHub(
 		func() string { return a.cli.BaseURL() },
 		func() string {
@@ -75,7 +93,7 @@ func NewApp(cfg *pmclient.Config) *App {
 		func() bool { return a.cli.Configured() },
 		a.cli.Transport(),
 	)
-	a.q = pmclient.NewQueue(a.cli, a.onProgress)
+	a.q = pmclient.NewScopedQueue(workCtx, a.cli, a.onProgress, slots)
 	a.q.SetOpener(winsys.OpenFile)
 	a.q.SetCloud(cloudHook{a})
 	a.drive = drivesync.New(a.cli, drivesync.Hooks{
@@ -99,26 +117,29 @@ func (a *App) startup(ctx context.Context) {
 		a.win.Startup()
 	}
 	a.fitWindow()
-	a.q.Start()
-	a.q.SetJournal(pmclient.SavePending)
-	if items, err := pmclient.LoadPending(); err == nil && len(items) > 0 {
-		a.q.Restore(items)
-	}
-	a.startCloudWatch()
-	if a.drive != nil {
-		a.drive.Start()
-	}
 	clearPreviewCache()
-	// 未登录不留网络位置；已登录先改回占位，避免点开死端口
+	// 标签恢复入口前先处理上一进程留下的快捷方式，避免启动时覆盖。
+	placesReady := make(chan struct{})
+	a.placeBootstrap = placesReady
+	hasAccount := a.accountID() > 0
 	go func() {
-		if a.AccountStatus().LoggedIn {
+		defer close(placesReady)
+		if hasAccount {
 			_ = winplace.ParkAll(exePath())
-			return
+		} else {
+			_ = winplace.RemoveOurs()
 		}
-		_ = winplace.RemoveOurs()
 	}()
+	a.startStorageTabs(ctx)
 
 	// 拖入由前端 OnFileDrop 确认落在文件区后再调 DropUpload。
+}
+
+func (a *App) workerContext() context.Context {
+	if a.workCtx != nil {
+		return a.workCtx
+	}
+	return context.Background()
 }
 
 // DropUpload 把拖入的本机路径加入当前浏览位置的上传队列。
@@ -236,7 +257,7 @@ func (a *App) startDrag(items []windrag.Item) error {
 	if len(prepared) == 0 {
 		return fmt.Errorf("没有可拖出的文件")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(a.workerContext())
 	defer cancel()
 	return windrag.Drag(ctx, windrag.Request{
 		Items: prepared,
@@ -257,12 +278,23 @@ func (a *App) startDrag(items []windrag.Item) error {
 }
 
 func (a *App) emit(name string, data any) {
+	if a.tabManager != nil {
+		if a.workerContext().Err() == nil {
+			a.tabManager.app.emit("storage-event", storageEvent{ID: a.tabID, Name: name, Data: data})
+		}
+		return
+	}
 	if a.ctx != nil {
 		wruntime.EventsEmit(a.ctx, name, data)
 	}
 }
 
-func (a *App) onProgress(p pmclient.Progress) { a.emit("transfer", p) }
+func (a *App) onProgress(p pmclient.Progress) {
+	if a.tabManager != nil {
+		a.tabManager.emitProgress(a.tabID, p)
+	}
+	a.emit("transfer", p)
+}
 
 // ---------------------------------------------------------------------------
 // 连接
@@ -281,7 +313,9 @@ type ConnState struct {
 	Version      string `json:"version"`
 	DriveEnabled bool   `json:"driveEnabled"`
 	// CatalogRev 储存端文件名目录版本。0 表示对方没有全局搜索。
-	CatalogRev int `json:"catalogRev,omitempty"`
+	CatalogRev        int  `json:"catalogRev,omitempty"`
+	CatalogQuery      bool `json:"catalogQuery,omitempty"`
+	CatalogRefreshing bool `json:"catalogRefreshing,omitempty"`
 	// Route 当前线路：lan 局域网直连 / zt ZeroTier；RouteHost 实际连的 IP。
 	Route     string `json:"route,omitempty"`
 	RouteHost string `json:"routeHost,omitempty"`
@@ -337,17 +371,24 @@ func offlineOrRaw(host string, port int, err error) string {
 }
 
 // registerStatus 问储存端「我批没批」。已批准的结果缓存一分钟，换了储存端立刻重问。
-func (a *App) registerStatus() (proto.RegisterResp, error) {
+func (a *App) registerStatus(d *authorizationDiagnostic) (proto.RegisterResp, error) {
 	key := a.cli.ServerKey()
 	a.mu.Lock()
 	cached, at, ck := a.regCache, a.regAt, a.regKey
 	a.mu.Unlock()
 	if cached.Status == "approved" && ck == key && time.Since(at) < time.Minute {
+		*d = authorizationDiagnostic{Source: "cache", Status: "approved"}
 		return cached, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), stateProbeTimeout)
+	ctx, cancel := context.WithTimeout(a.workerContext(), stateProbeTimeout)
+	ctx, probe := a.cli.TraceConnectionProbe(ctx)
 	rr, err := a.cli.RegisterCtx(ctx)
+	report := probe.Report()
 	cancel()
+	*d = authorizationDiagnostic{Source: "network", Probe: &report}
+	if err == nil {
+		d.Status = connectionStatusForLog(rr.Status)
+	}
 	a.mu.Lock()
 	if err == nil {
 		a.regCache, a.regAt, a.regKey = rr, time.Now(), key
@@ -370,33 +411,43 @@ func (a *App) GetState() ConnState {
 		Version:    AppVersion,
 	}
 	if !st.Configured {
+		cleanConnectionLogs()
 		st.Status = "offline"
 		st.Message = "还没连接储存端。点「自动查找」，或者直接填储存端的 ZeroTier IP。"
+		a.stabilizeStorageProbe(st)
 		a.markConnOK(false)
 		return st
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), stateProbeTimeout)
-	hello, err := a.cli.HelloCtx(ctx)
-	cancel()
+	diagnostic := connectionDiagnostic{
+		StartedAt: time.Now(), ClientVersion: AppVersion,
+		Authorization: authorizationDiagnostic{Source: "skipped"},
+	}
+	defer func() { diagnostic.finish(st.Status) }()
+	hello, err := a.probeStorage(&diagnostic)
 	if err != nil && len(cfg.LANAddrs) > 0 {
 		// ZeroTier 没起来时，同一局域网里的储存端照样能连
 		if mode, _ := a.cli.Route(); mode != "lan" {
-			ctx, cancel = context.WithTimeout(context.Background(), stateProbeTimeout)
+			ctx, cancel := context.WithTimeout(a.workerContext(), stateProbeTimeout)
 			a.cli.RefreshRoute(ctx, nil, true)
 			cancel()
 			if mode, _ := a.cli.Route(); mode == "lan" {
-				ctx, cancel = context.WithTimeout(context.Background(), stateProbeTimeout)
-				hello, err = a.cli.HelloCtx(ctx)
-				cancel()
+				hello, err = a.probeStorage(&diagnostic)
 			}
 		}
 	}
 	if err != nil {
-		st.Status = "offline"
+		unreachable := pmclient.IsUnreachable(err)
+		st.Status = "error"
+		if unreachable {
+			st.Status = "offline"
+		}
 		st.Message = offlineOrRaw(cfg.Host, cfg.Port, err)
+		if previous, held := a.stabilizeStorageProbe(st); held {
+			return previous
+		}
 		a.markConnOK(false)
-		a.noteStorageReach(!pmclient.IsUnreachable(err))
+		a.noteStorageReach(!unreachable)
 		a.healAddress()
 		return st
 	}
@@ -407,7 +458,7 @@ func (a *App) GetState() ConnState {
 	}
 	a.adoptDriveServer()
 	// 储存端报了局域网地址就去验一验、测测速，一分钟最多一次，不挡界面
-	go a.cli.RefreshRoute(context.Background(), hello.LANAddrs, false)
+	go a.cli.RefreshRoute(a.workerContext(), hello.LANAddrs, false)
 	st.ServerName = hello.ServerName
 	st.DriveEnabled = true
 	if hello.DriveEnabled != nil {
@@ -415,14 +466,16 @@ func (a *App) GetState() ConnState {
 	}
 	a.setDriveServerOn(st.DriveEnabled)
 	if hello.APIVersion != proto.APIVersion {
-		st.Status = "offline"
+		diagnostic.Note = "protocol_mismatch"
+		st.Status = "error"
 		st.Message = fmt.Sprintf("储存端协议版本 %d，用户端是 %d，请把两端升级到同一版本",
 			hello.APIVersion, proto.APIVersion)
+		a.stabilizeStorageProbe(st)
 		a.markConnOK(false)
 		return st
 	}
 
-	if f, err := account.Load(); err == nil && f != nil && f.User.ID > 0 {
+	if f, err := account.Load(); err == nil && f != nil && f.User.ID > 0 && a.acceptsAccount(f.User.ID) {
 		a.cli.SetPanelAccount(f.User.ID, strings.TrimSpace(f.User.Username))
 	} else {
 		a.cli.SetPanelAccount(0, "")
@@ -434,7 +487,7 @@ func (a *App) GetState() ConnState {
 
 	// 注册接口同时承担「查我批没批」的作用。已批准后一分钟查一次就够：
 	// 中途被吊销，别的请求会先报错；没必要每 5 秒都去写一次储存端。
-	rr, err := a.registerStatus()
+	rr, err := a.registerStatus(&diagnostic.Authorization)
 	if err != nil {
 		if pmclient.IsUnreachable(err) {
 			st.Status = "offline"
@@ -443,11 +496,20 @@ func (a *App) GetState() ConnState {
 			st.Status = "error"
 		}
 		st.Message = offlineOrRaw(cfg.Host, cfg.Port, err)
+		if previous, held := a.stabilizeStorageProbe(st); held {
+			return previous
+		}
 		a.markConnOK(false)
 		return st
 	}
 	switch rr.Status {
 	case "approved":
+		if err := a.verifyTabAccount(); err != nil {
+			st.Status, st.Message = "error", err.Error()
+			a.stabilizeStorageProbe(st)
+			a.markConnOK(false)
+			return st
+		}
 		st.Status = "ok"
 		st.Message = "已连接到「" + hello.ServerName + "」"
 		st.Route, st.RouteHost = a.cli.Route()
@@ -457,21 +519,26 @@ func (a *App) GetState() ConnState {
 			st.Message += " · ZeroTier"
 		}
 		if !a.markConnOK(true) {
+			a.wakeScanSync()
 			a.pushAccountProfile()
 			a.refreshMe()
 		}
 	case "pending":
+		a.resetTabAccountProof()
 		st.Status = "pending"
 		st.Message = rr.Message
 		a.markConnOK(false)
 	default:
+		a.resetTabAccountProof()
 		st.Status = rr.Status
 		st.Message = rr.Message
 		a.markConnOK(false)
 	}
 	if st.Status == "ok" {
-		st.CatalogRev = hello.CatalogRev
+		st.CatalogRev, st.CatalogQuery = hello.CatalogRev, hello.CatalogQuery
+		st.CatalogRefreshing = hello.CatalogRefreshing
 	}
+	a.stabilizeStorageProbe(st)
 	return st
 }
 
@@ -501,6 +568,7 @@ func (a *App) Connect(host string, port int) (ConnState, error) {
 		return ConnState{}, fmt.Errorf("请填写储存端 IP")
 	}
 	before := a.cli.ServerKey()
+	a.cancelScanSync()
 	if err := a.cli.SetServer(host, port); err != nil {
 		return ConnState{}, err
 	}
@@ -530,6 +598,14 @@ func (a *App) Shares() ([]proto.Share, error) { return a.cli.Shares() }
 // SearchCatalog 当前储存端上、这个人能看见的文件名目录。
 func (a *App) SearchCatalog() (proto.CatalogResp, error) {
 	return a.cli.SearchCatalog()
+}
+
+// SearchCatalogFor returns matching files and folders without sending the complete index.
+func (a *App) SearchCatalogFor(query string, refresh bool) (proto.CatalogResp, error) {
+	if a.scanCloudRoute() {
+		return a.scanCloudSearch(a.workerContext(), query)
+	}
+	return a.cli.SearchCatalogFor(query, refresh)
 }
 
 // Projects 某共享下的项目。
@@ -640,10 +716,15 @@ func (a *App) SetScanLocation(shareID, scanPath, desc string, canUpload bool) {
 
 // ScanList 列出扫描共享某一层；q 非空时搜索当前路径及下级。
 func (a *App) ScanList(shareID, rel, q string) ([]proto.ScanEntry, error) {
-	if strings.TrimSpace(q) == "" {
-		return a.cli.ScanList(shareID, rel)
+	if a.scanCloudRoute() {
+		return a.scanCloudList(a.workerContext(), shareID, rel, strings.TrimSpace(q))
 	}
-	return a.cli.SearchScan(shareID, rel, q)
+	return a.cli.ScanBrowse(shareID, rel, strings.TrimSpace(q))
+}
+
+// ScanFolderCount 按需统计一个扫描文件夹及其下级的文件数。
+func (a *App) ScanFolderCount(shareID, rel string) (int, error) {
+	return a.cli.ScanFolderCount(shareID, rel)
 }
 
 // ScanMkdir 在扫描共享当前路径建文件夹。
@@ -854,7 +935,15 @@ func (a *App) DownloadFiles(fileIDs []string, names []string) (int, error) {
 		if i < len(names) {
 			name = names[i]
 		}
-		a.q.Add(pmclient.Task{Kind: "download", Name: name, FileID: id, LocalPath: dir})
+		if isScanCloudID(id) {
+			f, err := decodeScanCloud(a.cloudClient(), id)
+			if err != nil {
+				return i, err
+			}
+			a.q.Add(pmclient.Task{Kind: "clouddl", Name: name, FileID: id, CloudFile: f.id, Size: f.size, CloudSHA: f.hash, LocalPath: dir})
+		} else {
+			a.q.Add(pmclient.Task{Kind: "download", Name: name, FileID: id, LocalPath: dir})
+		}
 	}
 	return len(fileIDs), nil
 }
@@ -903,8 +992,7 @@ func (a *App) pickSaveDir() (string, error) {
 	if err != nil || dir == "" {
 		return "", err
 	}
-	cfg.LastSave = dir
-	_ = pmclient.SaveConfig(cfg)
+	_ = a.cli.UpdateConfig(func(c *pmclient.Config) { c.LastSave = dir })
 	return dir, nil
 }
 
@@ -912,16 +1000,44 @@ func (a *App) pickSaveDir() (string, error) {
 func (a *App) Transfers() []pmclient.Progress { return a.q.List() }
 
 // CancelTransfer 取消一项传输。
-func (a *App) CancelTransfer(id string) { a.q.Cancel(id) }
+func (a *App) CancelTransfer(id string) {
+	if a.tabs == nil {
+		a.q.Cancel(id)
+	} else if q := a.tabs.queueForTask(id); q != nil {
+		q.Cancel(id)
+	} else {
+		a.tabs.cancelDetachedTask(id)
+	}
+}
 
 // PauseTransfer 暂停一项上传或排队。
-func (a *App) PauseTransfer(id string) { a.q.Pause(id) }
+func (a *App) PauseTransfer(id string) {
+	if a.tabs == nil {
+		a.q.Pause(id)
+	} else if q := a.tabs.queueForTask(id); q != nil {
+		q.Pause(id)
+	}
+}
 
 // ResumeTransfer 继续已暂停的上传。
-func (a *App) ResumeTransfer(id string) { a.q.Resume(id) }
+func (a *App) ResumeTransfer(id string) {
+	if a.tabs == nil {
+		a.q.Resume(id)
+	} else if q := a.tabs.queueForTask(id); q != nil {
+		q.Resume(id)
+	} else {
+		a.emit("toast", map[string]any{"msg": "请先重新添加任务所属的储存端"})
+	}
+}
 
 // ClearFinished 清掉已完成的条目。
-func (a *App) ClearFinished() { a.q.ClearFinished() }
+func (a *App) ClearFinished() {
+	if a.tabs != nil {
+		a.tabs.clearFinished()
+		return
+	}
+	a.q.ClearFinished()
+}
 
 // OpenFolder 在资源管理器里打开一个本地目录。
 func (a *App) OpenFolder(dir string) error {
@@ -964,7 +1080,7 @@ func (a *App) PreviewFile(fileID, name string, size int64) (bool, error) {
 		return false, fmt.Errorf("没有指定文件")
 	}
 	cacheName := previewCacheName(fileID, name)
-	dir := previewCacheDir()
+	dir := a.previewCacheDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false, fmt.Errorf("无法创建预览目录: %w", err)
 	}
@@ -992,7 +1108,7 @@ func (a *App) PreviewVersion(versionID, name string, size int64) (bool, error) {
 		return false, fmt.Errorf("没有指定版本")
 	}
 	cacheName := previewCacheName(versionID, name)
-	dir := previewCacheDir()
+	dir := a.previewCacheDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false, fmt.Errorf("无法创建预览目录: %w", err)
 	}
@@ -1073,7 +1189,7 @@ func (a *App) PreviewImageData(fileID, name string, size int64) (string, error) 
 	if size > previewImageLimit {
 		return "", nil
 	}
-	rc, n, err := a.cli.OpenDownload(context.Background(), fileID)
+	rc, n, err := a.cli.OpenDownload(a.workerContext(), fileID)
 	if err != nil {
 		return "", err
 	}
@@ -1126,6 +1242,11 @@ func existingFile(path string) (string, error) {
 
 func previewCacheDir() string {
 	return filepath.Join(os.TempDir(), "XT项目管理", "预览")
+}
+
+func (a *App) previewCacheDir() string {
+	key := sha256.Sum256([]byte(a.cli.ServerKey()))
+	return filepath.Join(previewCacheDir(), fmt.Sprintf("%x", key[:12]))
 }
 
 // clearPreviewCache 删掉在线查看的临时文件。阅读器占用时可能删不干净，忽略错误。

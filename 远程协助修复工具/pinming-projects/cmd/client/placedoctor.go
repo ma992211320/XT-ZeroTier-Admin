@@ -83,7 +83,7 @@ func (a *App) checkPlacePort() PlaceCheck {
 		c.Detail = "尚未开放（还没勾选要显示的共享）"
 		return c
 	}
-	if err := probePlacePort(port); err != nil {
+	if err := probePlacePort(port, a.networkPlaceScope()); err != nil {
 		c.Detail = err.Error()
 		c.Hint = "关掉再打开用户端，或取消后重新勾选「此电脑」"
 		return c

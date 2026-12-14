@@ -86,6 +86,7 @@ func newRouteLab(t *testing.T, lanStore *store.Store) *routeLab {
 
 func TestRouteSwitchesToLANAfterProof(t *testing.T) {
 	lab := newRouteLab(t, nil)
+	lab.slowZT.Store(true)
 	if mode, _ := lab.cli.Route(); mode != "zt" {
 		t.Fatal("一开始应走主地址")
 	}
@@ -174,6 +175,7 @@ func TestRoutePicksFastest(t *testing.T) {
 // 授权一次，哪条线都能用：在虚拟网上批准，走局域网时不用再批
 func TestApprovalWorksOnEveryRoute(t *testing.T) {
 	lab := newRouteLab(t, nil)
+	lab.slowZT.Store(true)
 	if _, err := lab.cli.Shares(); err != nil {
 		t.Fatalf("虚拟网上已批准: %v", err)
 	}
@@ -194,6 +196,7 @@ func TestApprovalWorksOnEveryRoute(t *testing.T) {
 // 切换储存端：上一台的局域网线路作废；别家的任务暂停，切回来自动继续
 func TestSwitchServerResetsRouteAndHoldsTasks(t *testing.T) {
 	lab := newRouteLab(t, nil)
+	lab.slowZT.Store(true)
 	c := lab.cli
 	c.NoteServer(proto.DiscoverReply{InstallID: "A", ServerName: "一号库", LANAddrs: []string{"127.0.0.2/8"}})
 	c.RefreshRoute(context.Background(), []string{"127.0.0.2/8"}, true)

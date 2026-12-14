@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,14 +34,17 @@ type cloudState struct {
 	mu        sync.Mutex
 	downSince time.Time
 	status    *pmcloud.Status
-	statusKey string
+	statusKey [sha256.Size]byte
 	statusAt  time.Time
-	statusErr string
-	fetching  bool
+	statusErr error
+	statusSeq uint64
+	fetching  [sha256.Size]byte
 	watchOnce sync.Once
 	speed     int64 // 最近一次测得的云端上传速度（字节/秒）
 	speedAt   time.Time
 }
+
+var errCloudIdentityMissing = errors.New("请先登录本站账号并连接储存端后使用云端")
 
 // CloudSpeed 云端上传测速的结果给界面。
 type CloudSpeed struct {
@@ -61,7 +65,7 @@ func (a *App) CloudSpeedTest() (*CloudSpeed, error) {
 	if cc == nil {
 		return nil, errors.New("登录本站账号后才能用云端")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
+	ctx, cancel := context.WithTimeout(a.workerContext(), 70*time.Second)
 	defer cancel()
 	sp, err := cc.SpeedTest(ctx)
 	if err != nil {
@@ -86,12 +90,15 @@ func (a *App) noteStorageReach(ok bool) {
 
 // cloudClient 当前储存端 + 本机账号的云端客户端；没登录或还没连过这台储存端时返回 nil。
 func (a *App) cloudClient() *pmcloud.Client {
+	if a.cli == nil {
+		return nil
+	}
 	cfg := a.cli.Config()
 	if cfg == nil || cfg.InstallID == "" || cfg.DeviceID == "" {
 		return nil
 	}
 	f, err := account.Load()
-	if err != nil || f == nil || f.Token == "" {
+	if err != nil || f == nil || f.Token == "" || !a.acceptsAccount(f.User.ID) {
 		return nil
 	}
 	return &pmcloud.Client{
@@ -101,63 +108,63 @@ func (a *App) cloudClient() *pmcloud.Client {
 	}
 }
 
+func cloudStatusKey(cc *pmcloud.Client) [sha256.Size]byte {
+	return sha256.Sum256([]byte(cc.InstallID + "\x00" + cc.DeviceID + "\x00" + cc.Token))
+}
+
 // fetchCloudStatus 问网站一次，结果缓存两分钟。
-func (a *App) fetchCloudStatus(ctx context.Context) (*pmcloud.Status, error) {
-	cc := a.cloudClient()
-	if cc == nil {
-		return nil, errors.New("登录本站账号后才能用云端")
-	}
+func (a *App) fetchCloudStatus(ctx context.Context, cc *pmcloud.Client) (*pmcloud.Status, error) {
+	a.cloud.mu.Lock()
+	a.cloud.statusSeq++
+	seq := a.cloud.statusSeq
+	a.cloud.mu.Unlock()
 	st, err := cc.Status(ctx)
 	a.cloud.mu.Lock()
-	a.cloud.statusAt = time.Now()
-	a.cloud.statusKey = cc.InstallID
-	if err != nil {
-		a.cloud.status = nil
-		a.cloud.statusErr = err.Error()
-	} else {
-		a.cloud.status = st
-		a.cloud.statusErr = ""
+	if seq == a.cloud.statusSeq {
+		a.cloud.statusAt = time.Now()
+		a.cloud.statusKey = cloudStatusKey(cc)
+		a.cloud.status, a.cloud.statusErr = st, err
 	}
 	a.cloud.mu.Unlock()
 	return st, err
 }
 
 // cachedCloudStatus 缓存过期就后台刷新，先用旧的。从没查过时同步查一次。
-func (a *App) cachedCloudStatus() *pmcloud.Status {
-	key := ""
-	if cfg := a.cli.Config(); cfg != nil {
-		key = cfg.InstallID
+func (a *App) cachedCloudStatus(cc *pmcloud.Client) (*pmcloud.Status, error) {
+	if cc == nil {
+		return nil, errCloudIdentityMissing
 	}
+	key := cloudStatusKey(cc)
 	a.cloud.mu.Lock()
-	st, at, sk, busy := a.cloud.status, a.cloud.statusAt, a.cloud.statusKey, a.cloud.fetching
+	st, err, at, sk := a.cloud.status, a.cloud.statusErr, a.cloud.statusAt, a.cloud.statusKey
+	busy := a.cloud.fetching == key
 	stale := sk != key || time.Since(at) > cloudStatusFresh
 	if stale && !busy {
-		a.cloud.fetching = true
+		a.cloud.fetching = key
 	}
 	a.cloud.mu.Unlock()
 	if !stale || busy {
 		if sk != key {
-			return nil
+			return nil, nil // 当前身份尚无结果
 		}
-		return st
+		return st, err
 	}
-	run := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	run := func() (*pmcloud.Status, error) {
+		ctx, cancel := context.WithTimeout(a.workerContext(), 10*time.Second)
 		defer cancel()
-		_, _ = a.fetchCloudStatus(ctx)
+		status, fetchErr := a.fetchCloudStatus(ctx, cc)
 		a.cloud.mu.Lock()
-		a.cloud.fetching = false
+		if a.cloud.fetching == key {
+			a.cloud.fetching = [sha256.Size]byte{}
+		}
 		a.cloud.mu.Unlock()
+		return status, fetchErr
 	}
 	if at.IsZero() || sk != key {
-		run()
-		a.cloud.mu.Lock()
-		st = a.cloud.status
-		a.cloud.mu.Unlock()
-		return st
+		return run()
 	}
 	go run()
-	return st
+	return st, err
 }
 
 // ---------------------------------------------------------------- 队列钩子
@@ -165,8 +172,28 @@ func (a *App) cachedCloudStatus() *pmcloud.Status {
 type cloudHook struct{ a *App }
 
 func (h cloudHook) Usable() bool {
-	st := h.a.cachedCloudStatus()
+	st, _ := h.a.cachedCloudStatus(h.a.cloudClient())
 	return st != nil && st.Enabled
+}
+
+func (h cloudHook) UsableContext(ctx context.Context) bool {
+	if ctx.Err() != nil || h.a.workerContext().Err() != nil {
+		return false
+	}
+	cc := h.a.cloudClient()
+	if cc == nil {
+		return false
+	}
+	h.a.cloud.mu.Lock()
+	status, at, key := h.a.cloud.status, h.a.cloud.statusAt, h.a.cloud.statusKey
+	h.a.cloud.mu.Unlock()
+	if status != nil && key == cloudStatusKey(cc) && time.Since(at) < cloudStatusFresh {
+		return status.Enabled
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	status, err := h.a.fetchCloudStatus(ctx, cc)
+	return err == nil && status != nil && status.Enabled
 }
 
 func (h cloudHook) StorageDown() bool {
@@ -180,6 +207,9 @@ func (h cloudHook) Upload(ctx context.Context, t pmclient.Task, report pmclient.
 }
 
 func (h cloudHook) Download(ctx context.Context, t pmclient.Task, report pmclient.ProgressFunc) error {
+	if t.Kind == "scancloudzip" {
+		return h.a.scanCloudZip(ctx, t, report)
+	}
 	return h.a.cloudDownload(ctx, t, report)
 }
 
@@ -284,11 +314,21 @@ func (a *App) cloudDownload(ctx context.Context, t pmclient.Task, report pmclien
 	if err := os.MkdirAll(t.LocalPath, 0o755); err != nil {
 		return fail(err)
 	}
-	dest := freePath(filepath.Join(t.LocalPath, t.Name))
+	stage := pmclient.DownloadStagePath(t.LocalPath, t.Server, "cloud:"+t.ID)
+	if err := os.MkdirAll(filepath.Dir(stage), 0o700); err != nil {
+		return fail(err)
+	}
 	start := time.Now()
 	err := pmcloud.Download(ctx, &http.Client{}, func(ctx context.Context) (*http.Request, error) {
+		if isScanCloudID(t.FileID) {
+			f, err := decodeScanCloud(cc, t.FileID)
+			if err != nil {
+				return nil, err
+			}
+			return cc.ScanDownloadRequest(ctx, f.id)
+		}
 		return cc.DownloadRequest(ctx, t.CloudFile)
-	}, dest, t.Size, t.CloudSHA, func(n int64) {
+	}, stage, t.Size, t.CloudSHA, func(n int64) {
 		var speed int64
 		if el := time.Since(start).Seconds(); el > 0.5 {
 			speed = int64(float64(n) / el)
@@ -302,24 +342,15 @@ func (a *App) cloudDownload(ctx context.Context, t pmclient.Task, report pmclien
 	if err != nil {
 		return fail(err)
 	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	dest, err := pmclient.CommitDownload(stage, t.LocalPath, t.Name)
+	if err != nil {
+		return fail(err)
+	}
 	report(pmclient.Progress{ID: t.ID, Name: filepath.Base(dest), Kind: "download", Total: t.Size, Done: t.Size, Percent: 100, State: "done", LocalPath: dest})
 	return nil
-}
-
-// freePath 目标已存在时改成「名字 (2).ext」。
-func freePath(p string) string {
-	if _, err := os.Stat(p); err != nil {
-		return p
-	}
-	ext := filepath.Ext(p)
-	base := strings.TrimSuffix(p, ext)
-	for i := 2; i < 1000; i++ {
-		c := fmt.Sprintf("%s (%d)%s", base, i, ext)
-		if _, err := os.Stat(c); err != nil {
-			return c
-		}
-	}
-	return p
 }
 
 // ---------------------------------------------------------------- 收回提醒
@@ -373,8 +404,13 @@ func (a *App) startCloudWatch() {
 		go func() {
 			t := time.NewTicker(cloudWatchEvery)
 			defer t.Stop()
-			for range t.C {
-				a.checkCloudSent()
+			for {
+				select {
+				case <-a.workerContext().Done():
+					return
+				case <-t.C:
+					a.checkCloudSent()
+				}
 			}
 		}()
 	})
@@ -398,7 +434,7 @@ func (a *App) checkCloudSent() {
 	if len(ops) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(a.workerContext(), 20*time.Second)
 	states, err := cc.UploadStates(ctx, ops)
 	cancel()
 	if err != nil {
@@ -437,37 +473,62 @@ func (a *App) checkCloudSent() {
 
 // CloudView 「云端」页需要的状态。
 type CloudView struct {
-	Available     bool                 `json:"available"` // 这台储存端开通了云端
-	Message       string               `json:"message"`
-	StorageOnline bool                 `json:"storageOnline"`
-	StorageSeenAt string               `json:"storageSeenAt"`
-	Quota         int64                `json:"quota"`
-	Used          int64                `json:"used"`
-	Shares        []pmcloud.CloudShare `json:"shares"`
-	CanUpload     bool                 `json:"canUpload"`
-	CanDownload   bool                 `json:"canDownload"`
-	Notice        string               `json:"notice"` // 会员过期后的说明
-	Traffic       *pmcloud.Traffic     `json:"traffic"`
+	Available         bool                 `json:"available"` // 这台储存端开通了云端
+	PermissionUnknown bool                 `json:"permissionUnknown,omitempty"`
+	Message           string               `json:"message"`
+	StorageOnline     bool                 `json:"storageOnline"`
+	StorageSeenAt     string               `json:"storageSeenAt"`
+	Quota             int64                `json:"quota"`
+	Used              int64                `json:"used"`
+	Shares            []pmcloud.CloudShare `json:"shares"`
+	CanUpload         bool                 `json:"canUpload"`
+	CanDownload       bool                 `json:"canDownload"`
+	Notice            string               `json:"notice"` // 会员过期后的说明
+	Traffic           *pmcloud.Traffic     `json:"traffic"`
 }
 
 // CloudStatus 云端是否可用、储存端最近一次在线、本机能看到的项目。force 跳过缓存。
 func (a *App) CloudStatus(force bool) CloudView {
+	cc := a.cloudClient()
+	if cc == nil {
+		return cloudStatusView(nil, errCloudIdentityMissing)
+	}
 	var st *pmcloud.Status
+	var err error
 	if force {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		st, _ = a.fetchCloudStatus(ctx)
+		ctx, cancel := context.WithTimeout(a.workerContext(), 10*time.Second)
+		st, err = a.fetchCloudStatus(ctx, cc)
 		cancel()
 	} else {
-		st = a.cachedCloudStatus()
+		st, err = a.cachedCloudStatus(cc)
 	}
-	if st == nil || !st.Enabled {
-		a.cloud.mu.Lock()
-		msg := a.cloud.statusErr
-		a.cloud.mu.Unlock()
-		if msg == "" {
-			msg = "这台储存端还没开通云端"
+	current := a.cloudClient()
+	if current == nil {
+		return cloudStatusView(nil, errCloudIdentityMissing)
+	}
+	if cloudStatusKey(current) != cloudStatusKey(cc) {
+		return cloudStatusView(nil, nil)
+	}
+	return cloudStatusView(st, err)
+}
+
+func cloudStatusView(st *pmcloud.Status, err error) CloudView {
+	if st == nil || !st.Enabled || err != nil {
+		view := CloudView{Shares: []pmcloud.CloudShare{}}
+		switch {
+		case errors.Is(err, errCloudIdentityMissing):
+			view.Message = errCloudIdentityMissing.Error()
+		case pmcloud.IsCode(err, "TOKEN_INVALID"):
+			view.Message = "请重新登录本站账号后使用云端"
+		case pmcloud.IsCode(err, "FORBIDDEN"):
+			view.Message = "本机没有这台储存端的云端访问权限"
+		case pmcloud.IsCode(err, "CLOUD_OFF"), err == nil && st != nil:
+			view.Message = "这台储存端还没开通云端"
+		default:
+			view.PermissionUnknown = true
+			view.Message = "暂时无法确认云端权限，请稍后重试"
 		}
-		return CloudView{Message: msg, Shares: []pmcloud.CloudShare{}}
+		return view
 	}
 	shares := st.Shares
 	if shares == nil {
@@ -484,7 +545,7 @@ func (a *App) CloudList(shareID, projectID, category, relDir string) (*pmcloud.L
 	if cc == nil {
 		return nil, errors.New("登录本站账号后才能用云端")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(a.workerContext(), 20*time.Second)
 	defer cancel()
 	l, err := cc.List(ctx, shareID, projectID, category, relDir)
 	if err != nil {
@@ -505,7 +566,7 @@ func (a *App) CloudCreateProject(shareID, name, typ string, categories []string)
 	if cc == nil {
 		return nil, errors.New("登录本站账号后才能用云端")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(a.workerContext(), 20*time.Second)
 	defer cancel()
 	p, err := cc.CreateProject(ctx, shareID, strings.TrimSpace(name), typ, categories)
 	if err != nil {
@@ -520,7 +581,7 @@ func (a *App) CloudCreateProject(shareID, name, typ string, categories []string)
 // SwitchUploadToCloud 直传太慢、用户在提示里点了同意：这个上传改传云端（同一个任务接着传）。
 // 储存端在线时要网站开放了在线云端上传、本月上传流量够剩下的大小。
 func (a *App) SwitchUploadToCloud(id string, remaining int64) error {
-	st := a.cachedCloudStatus()
+	st, _ := a.cachedCloudStatus(a.cloudClient())
 	if st == nil || !st.Enabled {
 		return errors.New("这台储存端还没开通云端")
 	}

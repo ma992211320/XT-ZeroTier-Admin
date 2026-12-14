@@ -36,7 +36,9 @@ type DiscoverReply struct {
 	// InstallID 储存端安装 ID，用户端拿它向网站申请身份票。未激活时为空。
 	InstallID string `json:"installId,omitempty"`
 	// CatalogRev 文件名目录版本。0 表示这台储存端还没有全局搜索。
-	CatalogRev int `json:"catalogRev,omitempty"`
+	CatalogRev        int  `json:"catalogRev,omitempty"`
+	CatalogQuery      bool `json:"catalogQuery,omitempty"`
+	CatalogRefreshing bool `json:"catalogRefreshing,omitempty"`
 	// LANAddrs 储存端在局域网上监听的地址（带前缀，如 192.168.1.10/24）。
 	// 用户端同网段时先用 /api/route/prove 验明身份，再改走局域网直连。
 	LANAddrs []string `json:"lanAddrs,omitempty"`
@@ -187,21 +189,32 @@ type Perm struct {
 	Cloud    bool `json:"cloud,omitempty"` // 可关闭云端快照（项目已存档）
 }
 
+// DeviceRemark 储存端管理员为一台设备填写的备注。
+type DeviceRemark struct {
+	Name    string `json:"name,omitempty"`
+	Company string `json:"company,omitempty"`
+	Branch  string `json:"branch,omitempty"`
+	Phone   string `json:"phone,omitempty"`
+	Other   string `json:"other,omitempty"`
+}
+
 // Device 一台已注册的用户端设备。TokenHash 不出现在任何返回给用户端的结构里。
 type Device struct {
-	ID          string          `json:"id"`          // 设备指纹（客户端生成，稳定）
-	Machine     string          `json:"machine"`     // 机器名
-	User        string          `json:"user"`        // 登录用户名
-	IP          string          `json:"ip"`          // 最后一次连接的 IP
-	DisplayName string          `json:"displayName"` // 面板人名，管理员界面显示用
-	Status      string          `json:"status"`
-	Admin       bool            `json:"admin"`
-	Perms       map[string]Perm `json:"perms"` // shareID -> 权限
-	Note        string          `json:"note"`  // 熔断原因等
-	CreatedAt   string          `json:"createdAt"`
-	LastSeenAt  string          `json:"lastSeenAt"`
-	AccountID   int             `json:"accountId,omitempty"`
-	AccountName string          `json:"accountName,omitempty"`
+	ID           string          `json:"id"`                     // 设备指纹（客户端生成，稳定）
+	Machine      string          `json:"machine"`                // 机器名
+	User         string          `json:"user"`                   // 登录用户名
+	IP           string          `json:"ip"`                     // 最后一次连接的 IP
+	DisplayName  string          `json:"displayName"`            // 面板人名，管理员界面显示用
+	ZeroTierName string          `json:"zeroTierName,omitempty"` // 所选网络中的成员名，仅本机管理端使用
+	Status       string          `json:"status"`
+	Admin        bool            `json:"admin"`
+	Perms        map[string]Perm `json:"perms"` // shareID -> 权限
+	Note         string          `json:"note"`  // 熔断原因等
+	Remark       *DeviceRemark   `json:"remark,omitempty"`
+	CreatedAt    string          `json:"createdAt"`
+	LastSeenAt   string          `json:"lastSeenAt"`
+	AccountID    int             `json:"accountId,omitempty"`
+	AccountName  string          `json:"accountName,omitempty"`
 	// AccountVerified 账号经网站身份票核对过。
 	AccountVerified bool `json:"accountVerified,omitempty"`
 	// Role 该设备账号的身份：owner / deputy / member / unverified。
@@ -211,17 +224,18 @@ type Device struct {
 // RegisterReq 用户端首次连接时提交的注册信息。
 // AccountID 为旧用户端自报，储存端不再采信；新用户端改带 Identity。
 type RegisterReq struct {
-	DeviceID    string          `json:"deviceId"`
-	Machine     string          `json:"machine"`
-	User        string          `json:"user"`
-	AccountID   int             `json:"accountId,omitempty"`
-	AccountName string          `json:"accountName,omitempty"`
-	Identity    *IdentityTicket `json:"identity,omitempty"`
+	DeviceID       string          `json:"deviceId"`
+	Machine        string          `json:"machine"`
+	User           string          `json:"user"`
+	AccountID      int             `json:"accountId,omitempty"`
+	AccountName    string          `json:"accountName,omitempty"`
+	Identity       *IdentityTicket `json:"identity,omitempty"`
+	ZeroTierNodeID string          `json:"zeroTierNodeId,omitempty"`
 }
 
 // CatalogItem 全局文件名目录里的一条。只含名字和位置，不含文件内容。
 type CatalogItem struct {
-	Kind        string `json:"kind"` // project 或 drive
+	Kind        string `json:"kind"` // project、scan 或 drive
 	ShareID     string `json:"shareId,omitempty"`
 	ShareName   string `json:"shareName,omitempty"`
 	ProjectID   string `json:"projectId,omitempty"`
@@ -231,14 +245,16 @@ type CatalogItem struct {
 	Rel         string `json:"rel,omitempty"` // 父路径；文件名在 Name
 	Name        string `json:"name"`
 	IsDir       bool   `json:"isDir,omitempty"`
+	ProjectRoot bool   `json:"projectRoot,omitempty"` // 项目目录本身，不是项目里的子文件夹
 	FileID      string `json:"fileId,omitempty"`
 	AccountID   int    `json:"accountId,omitempty"`
 }
 
 // CatalogResp GET /api/search/catalog。
 type CatalogResp struct {
-	Rev   int           `json:"rev"`
-	Items []CatalogItem `json:"items"`
+	Rev        int           `json:"rev"`
+	Items      []CatalogItem `json:"items"`
+	Refreshing bool          `json:"refreshing,omitempty"`
 }
 
 // RegisterResp 注册结果。Status=pending 时 Token 为空，用户端轮询等待批准。
@@ -269,10 +285,10 @@ var DefaultTypes = []string{
 type Share struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
-	Dir          string   `json:"dir"`        // 磁盘目录名，与 Name 可不同（重名或含非法字符时）
-	Categories   []string `json:"categories"` // 该共享的项目分类模板
+	Dir          string   `json:"dir"`             // 磁盘目录名，与 Name 可不同（重名或含非法字符时）
+	Categories   []string `json:"categories"`      // 该共享的项目分类模板
 	Types        []string `json:"types,omitempty"` // 业务类型模板；空表示没有这一层
-	KeepVer      int      `json:"keepVer"`    // 版本保留数 2~8
+	KeepVer      int      `json:"keepVer"`         // 版本保留数 2~8
 	NoCreate     bool     `json:"noCreate,omitempty"`
 	Kind         string   `json:"kind,omitempty"`         // project（缺省）或 scan
 	ExternalPath string   `json:"externalPath,omitempty"` // 仅管理员回传
@@ -305,7 +321,7 @@ type Project struct {
 	Name       string   `json:"name"`
 	Dir        string   `json:"dir"`
 	Type       string   `json:"type,omitempty"` // 业务类型；空为未分类
-	Categories []string `json:"categories"` // 建项目时勾选的分类，是共享模板的子集
+	Categories []string `json:"categories"`     // 建项目时勾选的分类，是共享模板的子集
 	CreatedBy  string   `json:"createdBy"`
 	CreatedAt  string   `json:"createdAt"`
 	CanRename  bool     `json:"canRename"`
@@ -512,6 +528,12 @@ type ScanEntry struct {
 	ModTime   string `json:"modTime"`
 	RelPath   string `json:"relPath,omitempty"`
 	FileCount int    `json:"fileCount,omitempty"`
+}
+
+// ScanSyncListing 是同步使用的完整单层清单。Binding 在共享重新绑定时变化。
+type ScanSyncListing struct {
+	Binding string      `json:"binding"`
+	Entries []ScanEntry `json:"entries"`
 }
 
 // ScanMkdirReq 在扫描共享当前路径建文件夹。

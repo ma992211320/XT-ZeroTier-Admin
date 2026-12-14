@@ -3,6 +3,7 @@ package placefs
 import (
 	"context"
 	"io"
+	"mime"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,16 +27,29 @@ func (fi fileInfo) ModTime() time.Time { return fi.modTime }
 func (fi fileInfo) IsDir() bool        { return fi.mode.IsDir() }
 func (fi fileInfo) Sys() any           { return nil }
 
+// ContentType lets WebDAV answer metadata requests without reading remote files.
+func (fi fileInfo) ContentType(context.Context) (string, error) {
+	return fileContentType(fi.name), nil
+}
+
+func fileContentType(name string) string {
+	if t := mime.TypeByExtension(path.Ext(name)); t != "" {
+		return t
+	}
+	return "application/octet-stream"
+}
+
 type dirFile struct {
 	info fileInfo
+	load func() ([]os.FileInfo, error)
 	kids []os.FileInfo
 	off  int
 }
 
-func newDir(name string, kids []os.FileInfo) *dirFile {
+func newDir(name string, load func() ([]os.FileInfo, error)) *dirFile {
 	return &dirFile{
 		info: fileInfo{name: path.Base(name), mode: os.ModeDir | 0755, modTime: time.Now()},
-		kids: kids,
+		load: load,
 	}
 }
 
@@ -46,6 +60,14 @@ func (d *dirFile) Seek(int64, int) (int64, error) { return 0, os.ErrInvalid }
 func (d *dirFile) Stat() (os.FileInfo, error)     { return d.info, nil }
 
 func (d *dirFile) Readdir(n int) ([]os.FileInfo, error) {
+	if d.load != nil {
+		kids, err := d.load()
+		if err != nil {
+			return nil, err
+		}
+		d.kids = kids
+		d.load = nil
+	}
 	if d.off >= len(d.kids) {
 		if n <= 0 {
 			return nil, nil

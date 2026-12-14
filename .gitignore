@@ -47,3 +47,15 @@
 # 构建前由分片校验还原的内嵌资源
 /远程协助修复工具/pinming-remote/cmd/meshhelper-mac/assets/geosite.dat
 /远程协助修复工具/pinming-remote/cmd/meshhelper-mac/assets/mihomo.gz
+
+# 设备身份、运行库和传输暂存
+*.pem
+*.p8
+*.ppk
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+auth.json
+authtoken.secret
+identity.secret

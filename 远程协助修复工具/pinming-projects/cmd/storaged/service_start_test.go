@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -52,5 +53,38 @@ func TestWaitAliveHonorsDeadline(t *testing.T) {
 	}
 	if a.cli.http.Timeout != 60*time.Second {
 		t.Fatal("探活不应修改共享客户端超时")
+	}
+}
+
+func TestWaitAliveUsesLightweightAuthenticatedEndpoint(t *testing.T) {
+	var statusRequests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-admin" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"success":false,"message":"需要管理员权限"}`))
+			return
+		}
+		if r.URL.Path == "/api/admin/status" {
+			statusRequests.Add(1)
+			<-r.Context().Done()
+			return
+		}
+		if r.URL.Path != "/api/admin/settings" {
+			t.Errorf("意外的探活接口: %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"success":true,"data":{}}`))
+	}))
+	defer srv.Close()
+	a := NewApp(&Bootstrap{AdminToken: "test-admin"})
+	a.cli.base = srv.URL
+	if err := a.waitAlive(150 * time.Millisecond); err != nil {
+		t.Fatalf("完整状态查询阻塞时，轻量管理接口仍应就绪: %v", err)
+	}
+	if statusRequests.Load() != 0 {
+		t.Fatal("探活不应触发完整状态查询")
+	}
+	a.cli.token = "invalid-admin"
+	if a.cli.alive() {
+		t.Fatal("管理员鉴权失败不能视为就绪")
 	}
 }

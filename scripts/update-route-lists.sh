@@ -8,6 +8,16 @@ DEST="$SITE/downloads/router/lists"
 CHNROUTE_URL="https://raw.githubusercontent.com/misakaio/chnroutes2/master/chnroutes.txt"
 DOMAINS_URL="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/gfw.txt"
 PROXY="${ROUTE_LISTS_PROXY:-http://127.0.0.1:7890}"
+# DNS probes used by Aiip.si, ipnet.coffee, and IPPure. Subdomains inherit the DNS route.
+EXIT_DNS_PROBE_DOMAINS=(
+  aiip.si
+  edns.ip-api.com
+  dns-check.sneakproxy.com
+  ipv4.surfsharkdns.com
+  u.fastly-analytics.com
+  dns4.browserleaks.net
+  dns6.browserleaks.net
+)
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -21,7 +31,8 @@ fetch "$CHNROUTE_URL" "$TMP/chnroute.raw"
 fetch "$DOMAINS_URL" "$TMP/domains.raw"
 
 grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|3[0-2])$' "$TMP/chnroute.raw" | sort -u > "$TMP/chnroute.txt" || true
-tr 'A-Z' 'a-z' < "$TMP/domains.raw" | grep -E '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$' | sort -u > "$TMP/domains.txt" || true
+{ cat "$TMP/domains.raw"; printf '\n'; printf '%s\n' "${EXIT_DNS_PROBE_DOMAINS[@]}"; } | tr 'A-Z' 'a-z' \
+  | grep -E '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$' | sort -u > "$TMP/domains.txt" || true
 
 CN="$(wc -l < "$TMP/chnroute.txt")"
 DM="$(wc -l < "$TMP/domains.txt")"

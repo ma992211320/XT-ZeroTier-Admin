@@ -55,11 +55,13 @@ type Server struct {
 	onAclChanged     func()
 	onNetworkChanged func()
 	cloudArchive     func(projectID string) error
+	scanChangeCheck  func(string) error
 
 	identityKey func() (installID, publicKey string, err error)
 
-	regLimit   ipLimiter
-	proveLimit ipLimiter // 局域网验身份：用户端每分钟最多探一次
+	regLimit     ipLimiter
+	proveLimit   ipLimiter // 局域网验身份：用户端每分钟最多探一次
+	panelNamesMu sync.Mutex
 }
 
 // ipLimiter 按来源 IP 限频，缺省 10 分钟 20 次。注册不需要令牌，
@@ -101,9 +103,10 @@ func (l *ipLimiter) allow(ip string) bool {
 
 // Config 建服务需要的参数。
 type Config struct {
-	Store      *store.Store
-	Version    string
-	AdminToken string
+	ScanChangeCheck func(string) error
+	Store           *store.Store
+	Version         string
+	AdminToken      string
 	// IdentityKey 验身份票用的本机安装 ID 与网站公钥。空则从许可票读取。
 	IdentityKey func() (installID, publicKey string, err error)
 }
@@ -119,14 +122,15 @@ func New(c Config) *Server {
 		key = func() (string, string, error) { return license.IdentityKey(st.Root()) }
 	}
 	return &Server{
-		st:          st,
-		ins:         &guard.Inspector{ScanEnabled: st.Settings().ScanUploads},
-		brk:         guard.NewBreaker(guard.DefaultBreakerConfig()),
-		version:     c.Version,
-		adminToken:  c.AdminToken,
-		startedAt:   time.Now(),
-		identityKey: key,
-		proveLimit:  ipLimiter{max: 60},
+		st:              st,
+		scanChangeCheck: c.ScanChangeCheck,
+		ins:             &guard.Inspector{ScanEnabled: st.Settings().ScanUploads},
+		brk:             guard.NewBreaker(guard.DefaultBreakerConfig()),
+		version:         c.Version,
+		adminToken:      c.AdminToken,
+		startedAt:       time.Now(),
+		identityKey:     key,
+		proveLimit:      ipLimiter{max: 60},
 	}
 }
 
@@ -230,6 +234,8 @@ func (s *Server) mux() *http.ServeMux {
 	mux.HandleFunc("POST /api/projects/{id}/assignments/{aid}/status", s.auth(s.handleAssignmentStatus))
 	mux.HandleFunc("GET /api/shares", s.auth(s.handleShares))
 	mux.HandleFunc("GET /api/scan/list", s.auth(s.handleScanList))
+	mux.HandleFunc("GET /api/scan/sync-list", s.auth(s.handleScanSyncList))
+	mux.HandleFunc("GET /api/scan/count", s.auth(s.handleScanCount))
 	mux.HandleFunc("POST /api/scan/mkdir", s.auth(s.handleScanMkdir))
 	mux.HandleFunc("POST /api/scan/rename", s.auth(s.handleScanRename))
 	mux.HandleFunc("DELETE /api/scan/entry", s.auth(s.handleScanDelete))
@@ -290,6 +296,7 @@ func (s *Server) mux() *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/projects/rename", s.admin(s.handleRenameProject))
 	mux.HandleFunc("DELETE /api/admin/shares", s.admin(s.handleDeleteShare))
 	mux.HandleFunc("GET /api/admin/devices", s.admin(s.handleListDevices))
+	mux.HandleFunc("POST /api/admin/devices/remark", s.admin(s.handleDeviceRemark))
 	mux.HandleFunc("POST /api/admin/devices/status", s.admin(s.handleDeviceStatus))
 	mux.HandleFunc("POST /api/admin/devices/perms", s.admin(s.handleDevicePerms))
 	mux.HandleFunc("DELETE /api/admin/devices", s.admin(s.handleDeleteDevice))
@@ -312,7 +319,7 @@ func (s *Server) mux() *http.ServeMux {
 
 // Start 启动 HTTP 服务与 UDP 发现应答。
 //
-// binds 一般是两个地址：ZeroTier 网卡 IP（对网络成员）和 127.0.0.1
+// binds 包含 ZeroTier 网卡 IP（对网络成员）和 127.0.0.1
 // （给本机设置界面）。不绑 0.0.0.0 是有意的——万一防火墙规则被清掉，
 // 服务也不会顺带暴露到办公网或公网上。
 func (s *Server) Start(binds []string, apiPort, discoveryPort int) error {
@@ -349,21 +356,9 @@ func (s *Server) Start(binds []string, apiPort, discoveryPort int) error {
 		return fmt.Errorf("全部监听地址都启动失败，端口 %d 可能被占用", apiPort)
 	}
 
-	// 对外地址取第一个非回环的，状态页和发现应答用它
-	for _, ip := range started {
-		if ip != "127.0.0.1" {
-			s.SetListenIP(ip)
-			break
-		}
-	}
-	if s.ListenIP() == "" {
-		s.SetListenIP(started[0])
-	}
-	s.mu.Lock()
-	s.listenAddrs = append([]string(nil), started...)
-	s.mu.Unlock()
+	s.setListenAddrs(started)
 
-	if err := s.startDiscovery(s.ListenIP(), apiPort, discoveryPort); err != nil {
+	if err := s.startDiscovery(apiPort, discoveryPort); err != nil {
 		log.Println("UDP 发现服务启动失败（用户端需手填 IP）:", err)
 	}
 	return nil
@@ -377,6 +372,7 @@ func (s *Server) SyncListen(binds []string, apiPort int) error {
 	if s.httpSrv == nil {
 		return fmt.Errorf("服务还没启动")
 	}
+	hs := s.httpSrv
 	want := map[string]bool{}
 	for _, ip := range binds {
 		want[ip] = true
@@ -407,26 +403,29 @@ func (s *Server) SyncListen(binds []string, apiPort int) error {
 		log.Printf("开始在 %s:%d 监听", ip, apiPort)
 		keep = append(keep, ln)
 		addrs = append(addrs, ip)
+		have[ip] = true
 		go func(l net.Listener) {
-			if err := s.httpSrv.Serve(l); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
+			if err := hs.Serve(l); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
 				log.Println("HTTP 服务退出:", err)
 			}
 		}(ln)
 	}
 	s.listeners = keep
+	s.setListenAddrs(addrs)
+	return nil
+}
+
+func (s *Server) setListenAddrs(addrs []string) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.listenAddrs = addrs
-	if !want[s.listenIP] {
-		s.listenIP = ""
-		for _, ip := range addrs {
-			if ip != "127.0.0.1" {
-				s.listenIP = ip
-				break
-			}
+	s.listenIP = ""
+	for _, ip := range addrs {
+		s.listenIP = ip
+		if ip != "127.0.0.1" {
+			break
 		}
 	}
-	s.mu.Unlock()
-	return nil
 }
 
 func listenerIP(l net.Listener) string {
@@ -457,6 +456,7 @@ func (s *Server) stopInner() {
 		_ = l.Close()
 	}
 	s.listeners = nil
+	s.setListenAddrs(nil)
 }
 
 // RestartListen 停掉当前监听再按新地址启动，用于 ZeroTier 事后分到 IP。
@@ -464,10 +464,6 @@ func (s *Server) RestartListen(binds []string, apiPort, discoveryPort int) error
 	s.listenMu.Lock()
 	defer s.listenMu.Unlock()
 	s.stopInner()
-	s.mu.Lock()
-	s.listenIP = ""
-	s.listenAddrs = nil
-	s.mu.Unlock()
 	return s.Start(binds, apiPort, discoveryPort)
 }
 

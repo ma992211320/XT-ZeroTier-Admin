@@ -4,8 +4,14 @@
 package winplace
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -22,17 +28,40 @@ type Place struct {
 	Name string
 }
 
+type shortcutMarker struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Scope string `json:"scope,omitempty"`
+	Live  bool   `json:"live,omitempty"`
+}
+
+// ScopePath identifies a storage on the local WebDAV server even if ports are reused.
+func ScopePath(scope string) string {
+	hash := sha256.Sum256([]byte(scope))
+	return "xt-" + hex.EncodeToString(hash[:16])
+}
+
+func scopedShortcutName(scope, storageName string, place Place) string {
+	storage := shortenedName(storageName, "储存端", 28)
+	share := shortenedName(place.Name, "共享", 36)
+	hash := sha256.Sum256([]byte(scope + "\x00" + place.ID))
+	return ShortcutPrefix + storage + " - " + share + " (" + hex.EncodeToString(hash[:5]) + ")"
+}
+
+func shortenedName(name, fallback string, maxRunes int) string {
+	name = sanitizeFile(name)
+	if utf8.RuneCountInString(name) > maxRunes {
+		name = strings.TrimRight(string([]rune(name)[:maxRunes]), " .")
+	}
+	if name == "" {
+		return fallback
+	}
+	return name
+}
+
 // ShortcutName 网络位置文件夹名。
 func ShortcutName(shareName string) string {
-	n := sanitizeFile(shareName)
-	if n == "" {
-		n = "共享"
-	}
-	if utf8.RuneCountInString(n) > 80 {
-		rs := []rune(n)
-		n = string(rs[:80])
-	}
-	return ShortcutPrefix + n
+	return ShortcutPrefix + shortenedName(shareName, "共享", 80)
 }
 
 func sanitizeFile(name string) string {
@@ -73,6 +102,125 @@ func placeholderDir(shareName string) string {
 	return filepath.Join(PlacesDir(), n)
 }
 
+func shortcutPlaceholder(mark shortcutMarker) string {
+	if mark.Scope == "" {
+		return placeholderDir(mark.Name)
+	}
+	hash := sha256.Sum256([]byte(mark.ID))
+	return filepath.Join(PlacesDir(), ScopePath(mark.Scope), hex.EncodeToString(hash[:16]))
+}
+
+func readMarker(path string) (shortcutMarker, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return shortcutMarker{}, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return shortcutMarker{}, false
+	}
+	var mark shortcutMarker
+	if json.Unmarshal(b, &mark) == nil && mark.Scope != "" {
+		return mark, mark.ID != "" && mark.Name != ""
+	}
+	mark = shortcutMarker{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if v, ok := strings.CutPrefix(line, "id="); ok {
+			mark.ID = strings.TrimSpace(v)
+		}
+		if v, ok := strings.CutPrefix(line, "name="); ok {
+			mark.Name = strings.TrimSpace(v)
+		}
+	}
+	return mark, mark.ID != "" && mark.Name != ""
+}
+
+func writeMarker(path string, mark shortcutMarker) error {
+	var b []byte
+	if mark.Scope == "" {
+		b = []byte("id=" + mark.ID + "\nname=" + mark.Name + "\n")
+	} else {
+		var err error
+		b, err = json.Marshal(mark)
+		if err != nil {
+			return err
+		}
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".xt-mark-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(b)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func ownsShortcut(dir string, want shortcutMarker) bool {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	mark, ok := readMarker(filepath.Join(dir, MarkerName))
+	return ok && mark.Scope == want.Scope && mark.ID == want.ID
+}
+
+// selectShortcutDir preserves any directory belonging to another scope or to the user.
+func selectShortcutDir(root, base string, mark shortcutMarker) (string, bool, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", false, err
+	}
+	// Reuse a previously allocated collision suffix even if it is now possible
+	// to create the unsuffixed name. The link only moves when its name changes.
+	for _, entry := range entries {
+		if shortcutCandidate(entry.Name(), base) {
+			dir := filepath.Join(root, entry.Name())
+			if ownsShortcut(dir, mark) {
+				return dir, true, nil
+			}
+		}
+	}
+	for choice := 1; ; choice++ {
+		name := base
+		if choice > 1 {
+			name += fmt.Sprintf(" (%d)", choice)
+		}
+		for _, entry := range entries {
+			if strings.EqualFold(entry.Name(), name) {
+				name = entry.Name()
+				break
+			}
+		}
+		dir := filepath.Join(root, name)
+		_, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return dir, false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if ownsShortcut(dir, mark) {
+			return dir, true, nil
+		}
+	}
+}
+
+func shortcutCandidate(name, base string) bool {
+	if strings.EqualFold(name, base) {
+		return true
+	}
+	idx := strings.LastIndex(name, " (")
+	if idx < 0 || !strings.HasSuffix(name, ")") || !strings.EqualFold(name[:idx], base) {
+		return false
+	}
+	n, err := strconv.Atoi(name[idx+2 : len(name)-1])
+	return err == nil && n >= 2
+}
+
 func statePath() string {
 	return filepath.Join(DataDir(), "place.json")
 }
@@ -96,6 +244,14 @@ func LiveUNC(port int, shareName string) string {
 		return ""
 	}
 	return `\\127.0.0.1@` + itoa(port) + `\DavWWWRoot\` + name
+}
+
+func scopedLiveUNC(port int, scope, shareName string) string {
+	name := strings.TrimSpace(shareName)
+	if scope == "" || name == "" || port <= 0 {
+		return ""
+	}
+	return LiveUNC(port, ScopePath(scope)+`\`+name)
 }
 
 func itoa(n int) string {

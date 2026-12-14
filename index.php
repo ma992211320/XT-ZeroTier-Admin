@@ -18,12 +18,18 @@ $config = require CONFIG_DIR . '/app.php';
 // 高频服务器心跳使用独立密钥，不创建或锁定浏览器会话。
 $clashctlAgentRequest = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
     && parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) === '/api/server-agent/clashctl';
-if (!$clashctlAgentRequest) { session_start(); }
+$subscriptionPath = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) ?: '';
+$subscriptionRequest = strpos($subscriptionPath, '/subscribe/clash/') === 0
+    || in_array($subscriptionPath, ['/api/server-agent/exit-subscription', '/api/server-agent/exit-subscription/config', '/server-subscription.sh'], true);
+$relayDeviceRequest = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && in_array($subscriptionPath, [
+    '/api/box/relay/challenge', '/api/box/relay/exchange', '/api/box/relay/events', '/api/box/relay/stream-authorize',
+], true);
+if (!$clashctlAgentRequest && !$subscriptionRequest && !$relayDeviceRequest) { session_start(); }
 
 // 后台网页登录登记与撤销校验；现有登录在首次访问时自动补登记。
 if (isset($_SESSION['user']) && ($_SESSION['user']['role'] ?? '') === 'admin') {
     require_once DB_DIR . '/Connection.php';
-    require_once APP_DIR . '/helpers/WebLoginSession.php';
+    require_once APP_DIR . '/modules/account/helpers/WebLoginSession.php';
     if (!\App\Helpers\WebLoginSession::validate(Connection::getInstance(), $_SESSION, session_id(), $_SERVER)) {
         $_SESSION = [];
         session_regenerate_id(true);

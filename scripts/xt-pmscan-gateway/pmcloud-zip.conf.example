@@ -1,0 +1,10 @@
+# Keep this alias in sync with the PHP ZIP staging directory.
+location ^~ /_pmcloud_zip/ {
+    internal;
+    alias /data/xt-runtime/pmcloud-zip/;
+    add_header Strict-Transport-Security "max-age=31536000";
+    add_header Content-Disposition "attachment; filename*=UTF-8''$arg_n.zip" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Cache-Control no-store always;
+    access_log off;
+}

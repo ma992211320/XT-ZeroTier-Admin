@@ -9,6 +9,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -160,6 +161,7 @@ type Device struct {
 	Admin                bool            `json:"admin"`
 	Perms                map[string]Perm `json:"perms"`
 	Note                 string          `json:"note"`
+	Remark               DeviceRemark    `json:"remark,omitempty"`
 	CreatedAt            string          `json:"createdAt"`
 	LastSeenAt           string          `json:"lastSeenAt"`
 	// PermsUpdatedBy / PermsUpdatedAt 最近一次改权限的人与时间。
@@ -167,6 +169,8 @@ type Device struct {
 	PermsUpdatedAt string `json:"permsUpdatedAt,omitempty"`
 	// ClientVersion 用户端最近一次请求带的版本号（2026-10-28 起的用户端才带）。
 	ClientVersion string `json:"clientVersion,omitempty"`
+	// ZeroTierNodeID is the node reported by this device for display lookup only.
+	ZeroTierNodeID string `json:"zeroTierNodeId,omitempty"`
 }
 
 type countedMu struct {
@@ -195,9 +199,13 @@ type Store struct {
 	taskMu    sync.Mutex
 	taskCache map[string]*ProjectTasks
 
-	// catCh 串行更新文件名目录。只在 Open 之后使用。
-	catCh   chan catalogJob
-	catalog catalogState
+	// 文件名目录的后台任务在项目库关闭时取消。
+	catCh     chan catalogJob
+	catCtx    context.Context
+	catCancel context.CancelFunc
+	catalog   catalogState
+
+	scanCounts scanCountCache
 }
 
 // Open 打开（必要时初始化）指定根目录下的项目库。
@@ -209,7 +217,7 @@ func Open(root string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{root: abs}
+	s := &Store{root: abs, scanCounts: scanCountCache{walk: make(chan struct{}, 1)}}
 	for _, d := range []string{
 		abs,
 		s.SysPath(),
@@ -232,7 +240,6 @@ func Open(root string) (*Store, error) {
 	}
 	s.startCatalog()
 	s.noteCatalogRebuild()
-	s.SyncCatalog()
 	return s, nil
 }
 

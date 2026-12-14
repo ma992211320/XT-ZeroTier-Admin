@@ -8,8 +8,8 @@ define('DB_DIR', APP_DIR . '/../db');
 
 // 引入必要的文件
 require_once DB_DIR . '/Connection.php';
-require_once APP_DIR . '/services/NotificationService.php';
-require_once APP_DIR . '/helpers/ZeroTierApi.php';
+require_once APP_DIR . '/common/services/NotificationService.php';
+require_once APP_DIR . '/common/helpers/ZeroTierApi.php';
 // 使用命名空间
 use App\Helpers\ZeroTierApi;
 

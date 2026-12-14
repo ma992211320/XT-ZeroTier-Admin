@@ -6,7 +6,7 @@
 #define MyAppName "XT项目管理 储存端"
 ; 测试版由 publish-beta.sh 用 /DMyAppVersion=CS1.0.x 传入，这里只是正式版的缺省值
 #ifndef MyAppVersion
-#define MyAppVersion "1.0.75"
+#define MyAppVersion "1.0.78"
 #endif
 #define MyAppExeName "PinmingProjectsStorage.exe"
 #define MyServiceName "PinmingProjectsStorage"

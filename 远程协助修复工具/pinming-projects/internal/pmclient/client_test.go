@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -729,6 +730,82 @@ func TestScanShareClient(t *testing.T) {
 	}
 }
 
+func TestScanMetadataListsLargeDirectory(t *testing.T) {
+	e := newEnv(t)
+	ext := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ext, "子目录"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ext, "子目录", "nested.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scan, err := e.st.CreateScanShare("大目录", ext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.approve(store.Perm{Download: true})
+	ents, err := e.cli.ScanListMetadataCtx(context.Background(), scan.ID, "")
+	if err == nil || ents != nil {
+		t.Fatalf("listing without permission: got %v, %v", ents, err)
+	}
+	if err := e.st.SetPerms("fp-test", map[string]store.Perm{scan.ID: {Download: true}}); err != nil {
+		t.Fatal(err)
+	}
+	ents, err = e.cli.ScanList(scan.ID, "")
+	if err != nil || len(ents) != 1 || ents[0].FileCount != 1 {
+		t.Fatalf("regular listing: got %v, %v", ents, err)
+	}
+	for i := 0; i < store.MaxScanList; i++ {
+		if err := os.WriteFile(filepath.Join(ext, fmt.Sprintf("file-%05d.txt", i)), []byte("file"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ents, err = e.cli.ScanListMetadataCtx(context.Background(), scan.ID, "")
+	if err != nil || len(ents) != store.MaxScanList+1 {
+		t.Fatalf("metadata listing: got %d entries, %v", len(ents), err)
+	}
+	dir := ents[len(ents)-1]
+	if dir.Name != "子目录" || !dir.IsDir || dir.FileCount != 0 || ents[0].Size != 4 {
+		t.Fatalf("metadata entries: first %+v, last %+v", ents[0], dir)
+	}
+}
+
+func TestScanBrowseAndOnDemandCount(t *testing.T) {
+	e := newEnv(t)
+	root := t.TempDir()
+	const archive = "2 档案 & 资料"
+	for _, name := range []string{"10 备份", archive} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, archive, "合同 + 附件.pdf"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	share, err := e.st.CreateScanShare("公司资料", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.approve(store.Perm{Download: true})
+	if _, err := e.cli.ScanFolderCount(share.ID, archive); err == nil {
+		t.Fatal("count succeeded without permission")
+	}
+	if err := e.st.SetPerms("fp-test", map[string]store.Perm{share.ID: {Download: true}}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := e.cli.ScanBrowse(share.ID, "", "")
+	if err != nil || len(items) != 2 || items[0].Name != archive || items[0].FileCount != 0 {
+		t.Fatalf("browse must return naturally ordered metadata: %+v, %v", items, err)
+	}
+	items, err = e.cli.ScanBrowse(share.ID, "", "+ 附件")
+	if err != nil || len(items) != 1 || items[0].RelPath != archive {
+		t.Fatalf("nested search results: %+v, %v", items, err)
+	}
+	if count, err := e.cli.ScanFolderCount(share.ID, archive); err != nil || count != 1 {
+		t.Fatalf("on-demand count = %d, %v", count, err)
+	}
+}
+
 func TestExpandUploadsKeepsRelDir(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "结算资料")
@@ -884,8 +961,8 @@ func TestIsUnreachableAndOfflineMessage(t *testing.T) {
 	if IsUnreachable(errors.New("储存端协议版本 2，用户端是 1，请把两端升级到同一版本")) {
 		t.Fatal("协议版本不应视为下线")
 	}
-	got := OfflineMessage("192.168.42.101", 7820)
-	if got != "储存端已下线（192.168.42.101:7820）" {
+	got := OfflineMessage("192.168.70.101", 7820)
+	if got != "储存端已下线（192.168.70.101:7820）" {
 		t.Fatalf("OfflineMessage = %q", got)
 	}
 }

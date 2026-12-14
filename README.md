@@ -65,7 +65,14 @@ flowchart TD
 - 异常日志对完整消息先脱敏再截断，隐藏较长的重复键值、短密钥、令牌和密码，保持单行输出。
 - 对日志脱敏及接口、初始化异常响应增加隔离回归测试。
 
-用户端与储存端本轮已发布的正式版为 **1.0.75**，测试版为 **CS1.0.31**。仓库快照还包含当前服务器工作区中的其他有效源码改动。
+项目管理的正式渠道当前为 **1.0.79**。本次源码同步对照了两个已发布的测试安装包。
+
+| 测试端 | 发布版本 | 安装包 SHA-256 |
+| --- | --- | --- |
+| 储存端 | CS1.0.49 | `eca47989978d9702e1a89389819ed082bbf0c32fcedfb23496f57f1cd0bcfa6f` |
+| 用户端 | CS1.0.51 | `f06f1969d84bf9a278dbc21c83cd5b7e6ce6bdbcec3608ae3734bd2db9d23eaa` |
+
+储存端可以为指定的扫描共享开启 COS 镜像。用户端在本地网络与 ZeroTier 路径都不可用时，可以通过云端目录搜索和下载已发布的文件。云下载由网站校验设备和共享权限，网关通过同地域内网读取 COS，支持分段读取。
 
 ## 网站部署准备
 
@@ -100,6 +107,8 @@ mkdir -p logs app/cache
 
 项目管理和远程协助工具的 Go 工程位于各自目录。各 `cmd/*/frontend/dist` 页面资源已经随源码保存，构建时会嵌入桌面程序。
 
+已发布测试版的分端源码还原步骤和校验清单见[储存端与用户端发布基线](远程协助修复工具/pinming-projects/docs/release-baselines/README.md)。
+
 大型内嵌资源以分片形式保存在 `source-assets`。开始构建前，在仓库根目录执行下列命令，脚本会校验每个分片和完整文件，恢复所需资源。
 
 ```sh
@@ -117,16 +126,16 @@ python3 scripts/restore-source-assets.py
 路由器异常日志回归使用临时日志目录与模拟异常，可直接运行。
 
 ```sh
-php -n tests/router_failure_log_test.php
+php -n tests/router/router_failure_log_test.php
 ```
 
 数据库相关的隔离测试需要启用 SQLite 等测试依赖。
 
 ```sh
-php tests/router_service_test.php
-php tests/storaged_network_status_test.php
-php tests/box_app_service_test.php
-php tests/registration_email_test.php
+php tests/router/router_service_test.php
+php tests/projects/storaged_network_status_test.php
+php tests/box/box_app_service_test.php
+php tests/account/registration_email_test.php
 ```
 
 Go 组件可在对应工程目录运行已有测试。Windows、苹果电脑的安装与实际运行验证，应在对应系统环境执行。
@@ -136,3 +145,4 @@ Go 组件可在对应工程目录运行已有测试。Windows、苹果电脑的�
 本仓库从当前服务器工作区生成独立初始快照。生产配置使用示例文件替代，凭据、数据库业务数据、运行日志、缓存、旧构建副本和安装包通过各环境单独管理。
 
 仓库保留当前有效业务源码、数据库结构迁移、桌面程序前端、静态资源与已有测试。原服务器的 Git 提交历史及站点运行配置由原工作区继续保存。
+

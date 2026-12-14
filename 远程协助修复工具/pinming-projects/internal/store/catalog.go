@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,8 +23,11 @@ type CatalogItem struct {
 	Rel         string
 	Name        string
 	IsDir       bool
+	ProjectRoot bool
 	FileID      string
 	AccountID   int
+	searchName  string
+	searchPath  string
 }
 
 type catalogJob struct {
@@ -33,54 +38,81 @@ type catalogJob struct {
 }
 
 type catalogState struct {
-	mu    sync.Mutex
-	rev   int
-	items []CatalogItem
+	mu                sync.Mutex
+	rev               int
+	items             []CatalogItem
+	regularGeneration uint64
+	scanItems         map[string][]CatalogItem
+	scanGenerations   map[string]uint64
+	scanPending       map[string]struct{}
+	fullPending       bool
+	fullRunning       bool
+	refreshWake       chan struct{}
+	refreshIdle       chan struct{}
 }
 
 func (s *Store) startCatalog() {
 	s.catCh = make(chan catalogJob, 64)
+	s.catCtx, s.catCancel = context.WithCancel(context.Background())
+	s.catalog.rev = 1
+	s.catalog.scanItems = make(map[string][]CatalogItem)
+	s.catalog.scanGenerations = make(map[string]uint64)
+	s.catalog.scanPending = make(map[string]struct{})
+	s.catalog.refreshWake = make(chan struct{}, 1)
 	go s.catalogLoop()
+	go s.catalogRefreshLoop()
+	go s.catalogRefreshTicker(catalogRefreshInterval)
 }
 
 func (s *Store) catalogLoop() {
-	for job := range s.catCh {
-		switch job.op {
-		case "rebuild":
-			s.rebuildCatalog()
-		case "project":
-			s.refreshCatalogProject(job.id)
-		case "drop":
-			s.dropCatalogProject(job.id)
-		case "share":
-			s.refreshCatalogShare(job.id)
-		case "scan":
-			s.refreshCatalogScan(job.id)
-		case "dropShare":
-			s.dropCatalogShare(job.id)
-		case "drive":
-			s.refreshCatalogDrive(job.account)
-		case "sync":
-			if job.done != nil {
-				close(job.done)
-			}
+	for {
+		select {
+		case <-s.catCtx.Done():
+			return
+		case job := <-s.catCh:
+			s.runCatalogJob(job)
 		}
 	}
 }
 
+func (s *Store) runCatalogJob(job catalogJob) {
+	switch job.op {
+	case "project":
+		s.refreshCatalogProject(job.id)
+	case "drop":
+		s.dropCatalogProject(job.id)
+	case "share":
+		s.refreshCatalogShare(job.id)
+	case "dropShare":
+		s.dropCatalogShare(job.id)
+	case "drive":
+		s.refreshCatalogDrive(job.account)
+	case "sync":
+		close(job.done)
+	}
+}
+
 func (s *Store) noteCatalog(job catalogJob) {
-	if s == nil || s.catCh == nil {
+	if s == nil || s.catCtx == nil || s.catCtx.Err() != nil {
 		return
 	}
+	s.catalog.mu.Lock()
+	s.catalog.regularGeneration++
+	s.catalog.mu.Unlock()
 	select {
 	case s.catCh <- job:
 	default:
-		go func() { s.catCh <- job }()
+		go func() {
+			select {
+			case s.catCh <- job:
+			case <-s.catCtx.Done():
+			}
+		}()
 	}
 }
 
 func (s *Store) noteCatalogRebuild() {
-	s.noteCatalog(catalogJob{op: "rebuild"})
+	s.scheduleCatalogRefresh(true)
 }
 
 func (s *Store) noteCatalogProject(id string) {
@@ -108,13 +140,22 @@ func (s *Store) noteCatalogScan(id string) {
 	if id == "" {
 		return
 	}
-	s.noteCatalog(catalogJob{op: "scan", id: id})
+	s.scanCounts.invalidate(id)
+	s.scheduleScanRefresh(id, false, true)
+}
+
+// noteCatalogScanRebind retires results from a previous root immediately.
+func (s *Store) noteCatalogScanRebind(id string) {
+	s.scanCounts.invalidate(id)
+	s.scheduleScanRefresh(id, true, true)
 }
 
 func (s *Store) noteCatalogDropShare(id string) {
 	if id == "" {
 		return
 	}
+	s.scanCounts.invalidate(id)
+	s.scheduleScanRefresh(id, true, false)
 	s.noteCatalog(catalogJob{op: "dropShare", id: id})
 }
 
@@ -127,15 +168,32 @@ func (s *Store) noteCatalogDrive(accountID int) {
 
 // SyncCatalog 等到此前排进队列的目录更新做完。测试用来避免和后台更新赛跑。
 func (s *Store) SyncCatalog() {
-	if s == nil || s.catCh == nil {
+	if s == nil || s.catCtx == nil {
 		return
 	}
 	done := make(chan struct{})
-	s.catCh <- catalogJob{op: "sync", done: done}
-	<-done
+	select {
+	case s.catCh <- catalogJob{op: "sync", done: done}:
+	case <-s.catCtx.Done():
+		return
+	}
+	select {
+	case <-done:
+	case <-s.catCtx.Done():
+		return
+	}
+	s.catalog.mu.Lock()
+	idle := s.catalog.refreshIdle
+	s.catalog.mu.Unlock()
+	if idle != nil {
+		select {
+		case <-idle:
+		case <-s.catCtx.Done():
+		}
+	}
 }
 
-// CatalogRev 当前目录版本。0 表示还没建好。
+// CatalogRev 当前目录快照的版本。后台建立索引时先使用已发布的快照。
 func (s *Store) CatalogRev() int {
 	if s == nil {
 		return 0
@@ -147,32 +205,55 @@ func (s *Store) CatalogRev() int {
 
 // CatalogFor 返回这个人能看见的目录。网盘只含本人已验证账号。
 func (s *Store) CatalogFor(d *Device) (int, []CatalogItem) {
-	driveOn := s.Settings().DriveOn()
-	acc := 0
-	if d != nil {
-		acc = d.VerifiedAccountID()
+	access := s.catalogAccess(d)
+	rev, items, scanItems := s.catalogSnapshot()
+	out := make([]CatalogItem, 0)
+	for _, it := range items {
+		if access.sees(it) {
+			out = append(out, it)
+		}
 	}
+	for shareID, entries := range scanItems {
+		if access.seesShare(shareID) {
+			out = append(out, entries[:min(len(entries), legacyCatalogScanLimit)]...)
+		}
+	}
+	return rev, out
+}
+
+func (s *Store) catalogSnapshot() (int, []CatalogItem, map[string][]CatalogItem) {
 	s.catalog.mu.Lock()
 	defer s.catalog.mu.Unlock()
-	out := make([]CatalogItem, 0)
-	for _, it := range s.catalog.items {
-		if it.Kind == "drive" {
-			if !driveOn || acc <= 0 || it.AccountID != acc {
-				continue
-			}
-			out = append(out, it)
-			continue
-		}
-		if d == nil {
-			continue
-		}
-		p := d.Can(it.ShareID)
-		if !p.Download && !p.Upload {
-			continue
-		}
-		out = append(out, it)
+	return s.catalog.rev, s.catalog.items, maps.Clone(s.catalog.scanItems)
+}
+
+type catalogAccess struct {
+	device    *Device
+	accountID int
+	driveOn   bool
+}
+
+func (s *Store) catalogAccess(d *Device) catalogAccess {
+	access := catalogAccess{device: d, driveOn: s.Settings().DriveOn()}
+	if d != nil {
+		access.accountID = d.VerifiedAccountID()
 	}
-	return s.catalog.rev, out
+	return access
+}
+
+func (a catalogAccess) sees(it CatalogItem) bool {
+	if it.Kind == "drive" {
+		return a.driveOn && a.accountID > 0 && it.AccountID == a.accountID
+	}
+	return a.seesShare(it.ShareID)
+}
+
+func (a catalogAccess) seesShare(id string) bool {
+	if a.device == nil {
+		return false
+	}
+	p := a.device.Can(id)
+	return p.Download || p.Upload
 }
 
 type catalogProj struct {
@@ -183,26 +264,6 @@ type catalogProj struct {
 	ProjectName string
 	Type        string
 	ProjDir     string
-}
-
-func (s *Store) rebuildCatalog() {
-	projects := s.snapshotProjects("")
-	var items []CatalogItem
-	for _, p := range projects {
-		items = append(items, s.walkProject(p)...)
-	}
-	for _, sc := range s.snapshotScans("") {
-		items = append(items, s.walkScan(sc)...)
-	}
-	items = append(items, s.walkAllDrives()...)
-	s.catalog.mu.Lock()
-	s.catalog.items = items
-	if s.catalog.rev == 0 {
-		s.catalog.rev = 1
-	} else {
-		s.catalog.rev++
-	}
-	s.catalog.mu.Unlock()
 }
 
 func (s *Store) refreshCatalogProject(id string) {
@@ -286,21 +347,13 @@ func (s *Store) refreshCatalogDrive(accountID int) {
 	s.catalog.rev++
 }
 
-// catalogScanLimit 单个扫描共享最多收进目录的条数。
-const catalogScanLimit = 30000
+// Keep legacy no-query responses bounded per scan share. Keyword search uses the full index.
+const legacyCatalogScanLimit = 30000
 
 type catalogScan struct {
 	ShareID   string
 	ShareName string
 	Root      string
-}
-
-func (s *Store) refreshCatalogScan(id string) {
-	var fresh []CatalogItem
-	for _, sc := range s.snapshotScans(id) {
-		fresh = append(fresh, s.walkScan(sc)...)
-	}
-	s.replaceShareKind(id, "scan", fresh)
 }
 
 func (s *Store) dropCatalogShare(id string) {
@@ -314,22 +367,6 @@ func (s *Store) dropCatalogShare(id string) {
 		}
 		kept = append(kept, it)
 	}
-	s.catalog.items = kept
-	s.catalog.rev++
-}
-
-func (s *Store) replaceShareKind(id, kind string, fresh []CatalogItem) {
-	s.catalog.mu.Lock()
-	defer s.catalog.mu.Unlock()
-	prev := append([]CatalogItem(nil), s.catalog.items...)
-	kept := make([]CatalogItem, 0, len(prev)+len(fresh))
-	for _, it := range prev {
-		if it.Kind == kind && it.ShareID == id {
-			continue
-		}
-		kept = append(kept, it)
-	}
-	kept = append(kept, fresh...)
 	s.catalog.items = kept
 	s.catalog.rev++
 }
@@ -350,20 +387,40 @@ func (s *Store) snapshotScans(shareID string) []catalogScan {
 	return out
 }
 
-func (s *Store) walkScan(sc catalogScan) []CatalogItem {
-	root := sc.Root
+func collectScanCatalog(ctx context.Context, sc catalogScan) ([]CatalogItem, error) {
 	var out []CatalogItem
-	_ = filepath.WalkDir(root, func(fp string, d fs.DirEntry, err error) error {
-		if len(out) >= catalogScanLimit {
-			return filepath.SkipAll
+	err := walkScanCatalog(ctx, sc, func(it CatalogItem) bool {
+		out = append(out, it)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return prepareCatalogItems(out), nil
+}
+
+func walkScanCatalog(ctx context.Context, sc catalogScan, visit func(CatalogItem) bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root := sc.Root
+	return filepath.WalkDir(root, func(fp string, d fs.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if err != nil {
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
+		if fp == root {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				return ErrScanPath
 			}
 			return nil
 		}
-		if fp == root {
+		if err != nil && d != nil && d.IsDir() {
+			return filepath.SkipDir
+		}
+		if err != nil {
 			return nil
 		}
 		name := d.Name()
@@ -394,14 +451,15 @@ func (s *Store) walkScan(sc catalogScan) []CatalogItem {
 			return nil
 		}
 		parent, base := splitNamePath(norm)
-		out = append(out, CatalogItem{
+		if !visit(CatalogItem{
 			Kind: "scan", ShareID: sc.ShareID, ShareName: sc.ShareName,
 			Rel: parent, Name: base, IsDir: d.IsDir(),
 			FileID: EncodeScanID(sc.ShareID, norm),
-		})
+		}) {
+			return filepath.SkipAll
+		}
 		return nil
 	})
-	return out
 }
 
 func (s *Store) snapshotProjects(shareID string) []catalogProj {
@@ -432,8 +490,15 @@ func (s *Store) projectDisk(p catalogProj) string {
 
 func (s *Store) walkProject(p catalogProj) []CatalogItem {
 	root := s.projectDisk(p)
-	var out []CatalogItem
+	out := []CatalogItem{{
+		Kind: "project", ShareID: p.ShareID, ShareName: p.ShareName,
+		ProjectID: p.ProjectID, ProjectName: p.ProjectName, Type: p.Type,
+		Name: p.ProjectName, IsDir: true, ProjectRoot: true,
+	}}
 	_ = filepath.WalkDir(root, func(fp string, d fs.DirEntry, err error) error {
+		if s.catCtx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if err != nil {
 			if d != nil && d.IsDir() {
 				return filepath.SkipDir
@@ -474,7 +539,7 @@ func (s *Store) walkProject(p catalogProj) []CatalogItem {
 		}
 		return nil
 	})
-	return out
+	return prepareCatalogItems(out)
 }
 
 func projectCatalogItem(p catalogProj, parts []string, isDir bool) (CatalogItem, bool) {
@@ -535,6 +600,9 @@ func (s *Store) walkDrive(accountID int) []CatalogItem {
 	}
 	var out []CatalogItem
 	_ = filepath.WalkDir(root, func(fp string, d fs.DirEntry, walkErr error) error {
+		if s.catCtx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if walkErr != nil {
 			return nil
 		}
@@ -562,5 +630,5 @@ func (s *Store) walkDrive(accountID int) []CatalogItem {
 		})
 		return nil
 	})
-	return out
+	return prepareCatalogItems(out)
 }

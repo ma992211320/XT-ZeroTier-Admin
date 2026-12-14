@@ -7,9 +7,9 @@ define('DB_DIR', ROOT_DIR . '/db');
 
 require ROOT_DIR . '/vendor/autoload.php';
 require_once DB_DIR . '/Connection.php';
-require_once APP_DIR . '/helpers/Security.php';
-require_once APP_DIR . '/helpers/Schema.php';
-require_once APP_DIR . '/helpers/NetworkLifecycle.php';
+require_once APP_DIR . '/common/helpers/Security.php';
+require_once APP_DIR . '/common/helpers/Schema.php';
+require_once APP_DIR . '/modules/network/helpers/NetworkLifecycle.php';
 
 use App\Helpers\NetworkLifecycle;
 use App\Helpers\Security;

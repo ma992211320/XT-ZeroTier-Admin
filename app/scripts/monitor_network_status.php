@@ -2,7 +2,7 @@
 // 监控网络状态并记录变化
 
 // 定义常量
-define('ROOT_DIR', __DIR__ . '/../..');
+define('ROOT_DIR', __DIR__ . '/../../');
 define('APP_DIR', ROOT_DIR . '/app');
 define('DB_DIR', ROOT_DIR . '/db');
 
@@ -23,7 +23,7 @@ $networks = $db->fetchAll('SELECT * FROM networks');
 foreach ($networks as $network) {
     if ($network['api_key'] && $network['api_url']) {
         try {
-            require APP_DIR . '/helpers/ZeroTierApi.php';
+            require APP_DIR . '/common/helpers/ZeroTierApi.php';
             $api = new ZeroTierApi($network['api_url'], $network['api_key']);
             
             // 获取网络状态

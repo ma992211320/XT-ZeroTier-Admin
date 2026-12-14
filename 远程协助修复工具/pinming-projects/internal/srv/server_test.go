@@ -143,6 +143,9 @@ func TestHelloIsPublic(t *testing.T) {
 	if rep.CatalogRev < 1 {
 		t.Errorf("hello 应带文件名目录版本，得到 %d", rep.CatalogRev)
 	}
+	if !rep.CatalogQuery {
+		t.Error("hello 应声明支持关键词目录查询")
+	}
 }
 
 func TestSearchCatalogFiltersByPerm(t *testing.T) {
@@ -185,14 +188,44 @@ func TestSearchCatalogFiltersByPerm(t *testing.T) {
 	var cat proto.CatalogResp
 	h.into(resp, &cat)
 	seen := map[string]bool{}
+	var projectRoot proto.CatalogItem
 	for _, it := range cat.Items {
 		seen[it.Name] = true
+		if it.ProjectRoot && it.ProjectID == p.ID {
+			projectRoot = it
+		}
 	}
 	if !seen["自己的"] || seen["别人的"] {
 		t.Fatalf("共享过滤不对: %+v", cat.Items)
 	}
+	if projectRoot.Name != "示例工程" || !projectRoot.IsDir || projectRoot.FileID != "" || seen["别的"] {
+		t.Fatalf("项目根目录标识或可见性不对: root=%+v, items=%+v", projectRoot, cat.Items)
+	}
 	if !seen["我的合同"] || seen["别人的网盘"] {
 		t.Fatalf("网盘过滤不对: %+v", cat.Items)
+	}
+	for _, query := range []string{" 示例工程 ", "别的", ""} {
+		code, resp := h.do(http.MethodGet, "/api/search/catalog?q="+url.QueryEscape(query), tok, nil)
+		if code != http.StatusOK || !resp.Success {
+			t.Fatalf("query %q: %d %s", query, code, resp.Message)
+		}
+		var matches proto.CatalogResp
+		h.into(resp, &matches)
+		if matches.Rev != cat.Rev || matches.Items == nil {
+			t.Fatalf("query %q did not preserve the catalog response: %+v", query, matches)
+		}
+		if query == " 示例工程 " {
+			if len(matches.Items) == 0 || matches.Items[0] != projectRoot {
+				t.Fatalf("query %q did not rank the matching root first: %+v", query, matches.Items)
+			}
+			for _, item := range matches.Items {
+				if item.ShareID != mine.ID {
+					t.Fatalf("query %q returned a non-matching entry: %+v", query, item)
+				}
+			}
+		} else if len(matches.Items) != 0 {
+			t.Fatalf("query %q returned unexpected entries: %+v", query, matches.Items)
+		}
 	}
 }
 
@@ -236,6 +269,50 @@ func TestSearchCatalogIncludesScan(t *testing.T) {
 		if it.Name == "图纸.pdf" {
 			t.Fatal("无权限不应看到扫描文件")
 		}
+	}
+}
+
+func TestSearchCatalogRefreshFindsExternalChanges(t *testing.T) {
+	h := newHarness(t)
+	defer h.st.Close()
+	defer h.close()
+	root := t.TempDir()
+	share, err := h.st.CreateScanShare("扫描资料", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.st.SyncCatalog()
+	token := h.approvedDevice("refresh", map[string]store.Perm{share.ID: {Download: true}})
+	const keyword = "/api/search/catalog?q=X260001"
+	search := func(path string) proto.CatalogResp {
+		code, resp := h.do(http.MethodGet, path, token, nil)
+		if code != http.StatusOK || !resp.Success {
+			t.Fatalf("search %s: %d %s", path, code, resp.Message)
+		}
+		var matches proto.CatalogResp
+		h.into(resp, &matches)
+		return matches
+	}
+	if err := os.Mkdir(filepath.Join(root, "X260001"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "X260001.pdf"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := search(keyword)
+	if len(before.Items) != 0 {
+		t.Fatalf("ordinary search must only read its indexed snapshot, got %+v", before.Items)
+	}
+	matches := search(keyword + "&refresh=1")
+	deadline := time.Now().Add(3 * time.Second)
+	for len(matches.Items) < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		matches = search(keyword)
+	}
+	if matches.Rev <= before.Rev || len(matches.Items) != 2 ||
+		matches.Items[0].Name != "X260001" || !matches.Items[0].IsDir ||
+		matches.Items[1].Name != "X260001.pdf" || matches.Items[1].IsDir {
+		t.Fatalf("refresh did not pick up the new folder and file: %+v", matches)
 	}
 }
 
@@ -452,8 +529,8 @@ func TestDeleteProjectRequiresDeletePerm(t *testing.T) {
 func TestMoveProjectPermissions(t *testing.T) {
 	h := newHarness(t)
 	defer h.close()
-	from := h.makeShare("示例公司乙")
-	dest := h.makeShare("中际")
+	from := h.makeShare("公司甲")
+	dest := h.makeShare("公司乙")
 	p, err := h.st.CreateProject(from.ID, "外单位项目", []string{"初审"}, "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -535,7 +612,7 @@ func TestSetProfileShowsAccountNameOnDevices(t *testing.T) {
 	h := newHarness(t)
 	defer h.close()
 	tok := h.approvedDevice("pc1", nil)
-	code, resp := h.do(http.MethodPost, "/api/profile", tok, map[string]string{"name": "示例成员丁"})
+	code, resp := h.do(http.MethodPost, "/api/profile", tok, map[string]string{"name": "测试用户丙"})
 	if code != http.StatusOK || !resp.Success {
 		t.Fatalf("上报姓名失败: %d %s", code, resp.Message)
 	}
@@ -545,7 +622,7 @@ func TestSetProfileShowsAccountNameOnDevices(t *testing.T) {
 	}
 	var list []proto.Device
 	h.into(resp, &list)
-	if len(list) != 1 || list[0].DisplayName != "示例成员丁" {
+	if len(list) != 1 || list[0].DisplayName != "测试用户丙" {
 		t.Fatalf("权限页应显示账号姓名: %+v", list)
 	}
 	code, resp = h.do(http.MethodPost, "/api/profile", tok, map[string]string{"name": ""})
@@ -943,7 +1020,7 @@ func TestRefreshNamesRequiresPanelToken(t *testing.T) {
 	defer h.close()
 	if err := h.st.UpdateSettings(func(st *store.Settings) {
 		st.PanelBase = "https://zero.example"
-		st.NetworkID = "1111111111000001"
+		st.NetworkID = "1234567890abcdef"
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1218,6 +1295,54 @@ func TestScanListAndMkdirAPI(t *testing.T) {
 	}
 }
 
+func TestScanMetadataBrowseAndOnDemandCountAPI(t *testing.T) {
+	h := newHarness(t)
+	defer h.close()
+	ext := t.TempDir()
+	const folder = "档案2"
+	for _, name := range []string{folder, "档案10"} {
+		if err := os.Mkdir(filepath.Join(ext, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ext, folder, "record.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sh, err := h.st.CreateScanShare("公司资料", ext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := h.approvedDevice("scanread", map[string]store.Perm{sh.ID: {Download: true}})
+	denied := h.approvedDevice("scandenied", nil)
+	list := "/api/scan/list?shareId=" + sh.ID
+	for _, suffix := range []string{"&metadata=1&order=name", "&metadata=1&q=" + url.QueryEscape("档案")} {
+		code, resp := h.do(http.MethodGet, list+suffix, read, nil)
+		if code != http.StatusOK {
+			t.Fatalf("metadata list: %d %s", code, resp.Message)
+		}
+		var ents []proto.ScanEntry
+		h.into(resp, &ents)
+		if len(ents) != 2 || ents[0].Name != folder || ents[0].FileCount != 0 {
+			t.Fatalf("expected natural order without counts: %+v", ents)
+		}
+	}
+	count := "/api/scan/count?shareId=" + sh.ID + "&path=" + url.QueryEscape(folder)
+	if code, _ := h.do(http.MethodGet, count, denied, nil); code != http.StatusForbidden {
+		t.Fatalf("count without share permission: %d", code)
+	}
+	code, resp := h.do(http.MethodGet, count, read, nil)
+	if code != http.StatusOK {
+		t.Fatalf("count: %d %s", code, resp.Message)
+	}
+	var data struct {
+		FileCount int `json:"fileCount"`
+	}
+	h.into(resp, &data)
+	if data.FileCount != 1 {
+		t.Fatalf("count result: %+v", data)
+	}
+}
+
 func TestRecycleListAndRestoreByShareUser(t *testing.T) {
 	h := newHarness(t)
 	defer h.close()
@@ -1336,6 +1461,54 @@ func TestListenAddrsAndRestart(t *testing.T) {
 	}
 	if s.ListenIP() != "127.0.0.1" {
 		t.Fatalf("Restart 后 ListenIP=%s", s.ListenIP())
+	}
+}
+
+func TestSyncListenRecoversAdditionalAddress(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	occupied, err := net.Listen("tcp4", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("second loopback address unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = occupied.Close() })
+	port := occupied.Addr().(*net.TCPAddr).Port
+	s := New(Config{Store: st, Version: "test", AdminToken: "t"})
+	if err := s.Start([]string{"127.0.0.1", "127.0.0.2"}, port, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Stop)
+	if addrs := s.ListenAddrs(); len(addrs) != 1 || addrs[0] != "127.0.0.1" {
+		t.Fatalf("must advertise only the working listener: %v", addrs)
+	}
+	if err := occupied.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SyncListen([]string{"127.0.0.1", "127.0.0.2"}, port); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	for _, ip := range []string{"127.0.0.1", "127.0.0.2"} {
+		res, err := client.Get(fmt.Sprintf("http://%s:%d/api/hello", ip, port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s returned %d", ip, res.StatusCode)
+		}
+	}
+	if s.ListenIP() != "127.0.0.2" {
+		t.Fatalf("expected new primary address, got %s", s.ListenIP())
+	}
+	if err := s.SyncListen([]string{"127.0.0.1"}, port); err != nil {
+		t.Fatal(err)
+	}
+	if addrs := s.ListenAddrs(); len(addrs) != 1 || addrs[0] != "127.0.0.1" || s.ListenIP() != "127.0.0.1" {
+		t.Fatalf("removed listener still advertised: %v, %s", addrs, s.ListenIP())
 	}
 }
 

@@ -88,8 +88,11 @@
 // 用户端界面。后端方法由 Wails 绑定在 window.go.main.App 上。
 
 const $ = (id) => document.getElementById(id);
-const api = () => window.go.main.App;
-const ev = () => window.runtime;
+const storageTabs = window.storageTabs;
+const storageFrame = storageTabs?.isFrame === true;
+let storageShell = false;
+const api = () => storageFrame ? storageTabs.api : window.go.main.App;
+const ev = () => storageFrame ? storageTabs.runtime : window.runtime;
 
 const S = {
   state: null,
@@ -100,6 +103,9 @@ const S = {
   project: null,   // 当前项目
   category: '',    // 当前分类
   scanPath: '',    // 扫描共享当前相对路径
+  scanSyncView: null,
+  scanListNotice: '',
+  scanFilesNotice: '',
   catPath: '',     // 项目分类内当前相对路径
   selected: new Set(),
   jobs: new Map(),
@@ -123,7 +129,7 @@ const S = {
   previewPane: false,
   menuKind: '',
   enterDir: null,
-  lastServerName: '',
+  lastConnectedServer: null,
   me: null,        // 储存端认定的身份 { accountId, name, role }
   view: 'files',   // files | tasks | settings
   setTab: 'window',
@@ -131,6 +137,7 @@ const S = {
   lastType: {},
   mtFilter: 'todo',
   connLooked: false,
+  foundServers: [],
   others: [],
   catalog: [],
   catalogRev: 0,
@@ -178,12 +185,7 @@ function setView(name, tab) {
   if ($('cloudPage')) $('cloudPage').hidden = name !== 'cloud';
   if ($('taskEntry')) $('taskEntry').classList.toggle('on', name === 'tasks');
   if ($('cloudEntry')) $('cloudEntry').classList.toggle('on', name === 'cloud');
-  if (name !== 'files' && S.state && S.state.status === 'offline') {
-    const el = $('offlineMask');
-    if (el) el.hidden = true;
-  } else if (S.state && S.state.status === 'offline') {
-    setOfflineMask(true);
-  }
+  if (S.state?.configured && S.state.status === 'offline') renderOfflineStorage(S.state);
   if (name === 'settings') showSettingsTab(S.setTab || 'window');
   if (name === 'tasks') loadMyTasks();
   if (name === 'cloud') openCloud(true);
@@ -295,17 +297,18 @@ function fileIconHTML(src, title) {
 }
 
 function dirCountTag(n) {
+  if (n === null) return '';
   const c = Number(n) || 0;
   if (c <= 0) return '<span class="ftag dir-empty" title="没有可见文件">空</span>';
   return `<span class="ftag dir-count" title="${c} 个文件">${c}</span>`;
 }
 
-function fileNameCell(name, isDir, relPath, fileCount) {
+function fileNameCell(name, isDir, relPath, fileCount, syncMark = '') {
   const loc = relPath ? `<small class="fpath">${esc(relPath)}</small>` : '';
   const src = isDir ? FILE_ICONS.dir : fileIconSrc(fileKind(name));
   const title = isDir ? '文件夹' : fileKindTitle(fileKind(name));
   const count = isDir ? dirCountTag(fileCount) : '';
-  const inner = `<span class="fname">${fileIconHTML(src, title)}<span class="fname-text">${esc(name)}</span>${count}</span>`;
+  const inner = `<span class="fname">${fileIconHTML(src, title)}<span class="fname-text">${esc(name)}</span>${count}${syncMark}</span>`;
   return loc ? `<span class="fname-wrap">${inner}${loc}</span>` : inner;
 }
 
@@ -338,7 +341,7 @@ function fileMod(f) {
   return (f && (f.modTime || f.mtime)) || '';
 }
 
-function fileCardHTML(f, id) {
+function fileCardHTML(f, id, syncMark = '') {
   const g = fileGlyph(f);
   const sel = S.selected.has(id) ? ' sel' : '';
   const chk = S.selected.has(id) ? 'checked' : '';
@@ -347,26 +350,26 @@ function fileCardHTML(f, id) {
   const meta = f.isDir ? '文件夹' : fmtSize(f.size || 0);
   const loc = f.relPath ? `<small class="fpath">${esc(f.relPath)}</small>` : '';
   const title = loc ? `${esc(f.name)} ${loc}` : esc(f.name);
-  const count = f.isDir ? dirCountTag(f.fileCount) : '';
+  const badges = (f.isDir ? dirCountTag(f.fileCount) : '') + syncMark;
   if (mode === 'list') {
     return `<div class="fv-item list-item${sel}" data-id="${esc(id)}" data-dir="${dir}">
       <input type="checkbox" ${chk} />
       ${fileIconHTML(g.src, g.title)}
-      <span class="fname-text">${title}</span>${count}
+      <span class="fname-text">${title}</span>${badges}
     </div>`;
   }
   if (mode === 'tiles') {
     return `<div class="fv-item tile${sel}" data-id="${esc(id)}" data-dir="${dir}">
       <input type="checkbox" ${chk} />
       ${fileIconHTML(g.src, g.title)}
-      <span class="fv-tile-text"><b>${esc(f.name)}</b>${count}<small>${loc ? esc(f.relPath) + ' · ' : ''}${meta}</small></span>
+      <span class="fv-tile-text"><b>${esc(f.name)}</b>${badges}<small>${loc ? esc(f.relPath) + ' · ' : ''}${meta}</small></span>
     </div>`;
   }
   if (mode === 'content') {
     return `<div class="fv-item content-row${sel}" data-id="${esc(id)}" data-dir="${dir}">
       <input type="checkbox" ${chk} />
       ${fileIconHTML(g.src, g.title)}
-      <span class="fname-text">${title}</span>${count}
+      <span class="fname-text">${title}</span>${badges}
       <span class="muted">${esc(fileMod(f))}</span>
       <span class="num">${f.isDir ? '' : fmtSize(f.size || 0)}</span>
     </div>`;
@@ -374,7 +377,7 @@ function fileCardHTML(f, id) {
   return `<div class="fv-item icon-item${sel}" data-id="${esc(id)}" data-dir="${dir}">
     <input type="checkbox" ${chk} />
     ${fileIconHTML(g.src, g.title)}
-    <span class="fname-text">${esc(f.name)}</span>${count}
+    <span class="fname-text">${esc(f.name)}</span>${badges}
     ${loc}
   </div>`;
 }
@@ -490,64 +493,158 @@ function syncFileTypeFilter() {
 // ------------------------------------------------------------------ 连接状态
 
 let stateBusy = false;
+let stateProbeSeq = 0;
+let viewRefreshSeq = 0;
+let viewRefreshBusy = false;
+let viewNeedsRefresh = true;
+let scanCloudKey = '', scanCloudChecked = 0, scanCloudPending = null;
+let scanCloudActive = false, scanCloudUnconfirmed = false;
+function usingScanCloud(st = S.state) {
+  return scanCloudActive && st?.status === 'offline' && scanCloudKey === scanSyncContextKey();
+}
+async function refreshScanCloud(st, force) {
+  if (st.status !== 'offline' || !st.configured || typeof api().ScanCloudShares !== 'function') return false;
+  const key = scanSyncContextKey();
+  if (!force && scanCloudKey === key && Date.now() - scanCloudChecked < 15000) {
+    if (scanCloudPending) await scanCloudPending;
+    return usingScanCloud();
+  }
+  scanCloudKey = key;
+  scanCloudChecked = Date.now();
+  const seq = ++viewRefreshSeq;
+  const current = () => seq === viewRefreshSeq && key === scanSyncContextKey() && S.state?.status === 'offline';
+  const run = (async () => {
+    const shares = await quiet(api().ScanCloudShares);
+    if (!current()) return;
+    const active = scanCloudActive;
+    const wasUnconfirmed = scanCloudUnconfirmed;
+    scanCloudUnconfirmed = !Array.isArray(shares);
+    if (scanCloudUnconfirmed) {
+      // A timeout is not a permission decision. The next poll repeats the
+      // lookup and the gateway authorizes every new read in the meantime.
+      renderOfflineStorage(st);
+      return;
+    }
+    scanCloudActive = shares.length > 0;
+    if (!scanCloudActive) {
+      if (active || wasUnconfirmed) {
+        ++fileLoadSeq;
+        S.shares=[]; S.share=null; S.projects=[]; S.files=[]; S.selected.clear();
+        renderShares(); renderProjects(); renderFiles(); applyFindBox(st); parkPlaces();
+      }
+      renderOfflineStorage(st);
+      return;
+    }
+    const changed = !active || !shares.some(sh => sh.id === S.share?.id);
+    if ((S.shares || []).some(old => !shares.some(sh => sh.id === old.id))) {
+      S.catalogKey = '';
+    }
+    S.shares = shares;
+    const selected = shares.find(sh => sh.id === S.share?.id);
+    if (!selected) { S.scanPath = ''; S.selected.clear(); }
+    S.share = selected || shares[0];
+    S.project=null; S.driveOn=false; S.recycleOn=false; S.driveServerOn=false; applyDriveAvailability();
+    renderShares(); renderOfflineStorage(st); applyFindBox(st);
+    // Share permissions are fetched on every check, while an in-progress transfer keeps its own source.
+    if (changed || force) { S.selected.clear(); await loadShareContent(); }
+    if (current()) { refreshScanSyncSettings(); await syncPlaces(current, true); }
+  })();
+  scanCloudPending=run;
+  try { await run; } finally { if (scanCloudPending===run) scanCloudPending=null; }
+  return usingScanCloud();
+}
+
 
 async function refreshState(force) {
   if (stateBusy && !force) return;
   stateBusy = true;
+  const seq = ++stateProbeSeq;
+  let st;
   try {
-    const prev = S.state ? S.state.status : null;
-    const prevConfigured = S.state ? !!S.state.configured : null;
-    const st = await quiet(api().GetState);
-    if (!st) return;
-    S.state = st;
-    if ($('titleVer') && st.version) $('titleVer').textContent = verLabel(st.version);
-    applyConnUI(st);
-    applyFindBox(st);
-    const wasDriveShown = S.driveServerOn !== false;
-    if (st.status === 'ok') S.driveServerOn = st.driveEnabled !== false;
-    const showDrive = S.driveServerOn !== false;
-    applyDriveAvailability();
-    if (wasDriveShown && !showDrive && S.driveOn) {
-      S.driveOn = false;
-      S.drivePath = '';
-      setDriveChrome(false);
-    }
-
-    // Cloud availability can recover without the storage connection changing state.
-    // Keep checking locally; successful backend results retain their own two-minute cache.
-    if ((st.status === 'ok' || st.status === 'offline') && st.configured !== false &&
-        (force || cloudAvailabilityKey !== cloudContextKey() ||
-         (!cloudAvailabilityBusy && Date.now() - cloudAvailabilityAt >= 15000))) {
-      refreshCloudAvailability(!!force || !C.view || !C.view.available);
-    }
-    if (st.status === 'ok') {
-      if (force || prev !== 'ok') {
-        await loadShares();
-        await syncPlaces();
-        refreshMyRole().then(() => refreshTaskEntry());
-        return;
-      }
-      if (wasDriveShown && !showDrive) {
-        if (!S.share && S.shares.length) S.share = S.shares[0];
-        renderShares();
-        if (S.share) await loadShareContent();
-        else { renderProjects(); renderFiles(); }
-      } else if (!wasDriveShown && showDrive) {
-        renderShares();
-      }
-      return;
-    }
-
-    const first = prev == null;
-    const leftOk = prev === 'ok';
-    if (force || first || leftOk) {
-      S.shares = []; S.projects = []; S.files = []; S.recycleOn = false; S.recycle = [];
-      renderShares(); renderProjects(); renderFiles();
-      parkPlaces();
-    }
-    if (!st.configured && (first || prevConfigured)) openConn();
+    st = await quiet(api().GetState);
   } finally {
-    stateBusy = false;
+    if (seq === stateProbeSeq) stateBusy = false;
+  }
+  if (!st || seq !== stateProbeSeq) return;
+  const prev = S.state ? S.state.status : null;
+  const prevConfigured = S.state ? !!S.state.configured : null;
+  S.state = st;
+  if (scanCloudKey && (st.status !== 'offline' || scanCloudKey !== scanSyncContextKey())) {
+    ++viewRefreshSeq;
+    if (scanCloudActive && scanCloudKey !== scanSyncContextKey()) {
+      ++fileLoadSeq;
+      S.shares = []; S.share = null; S.projects = []; S.files = []; S.selected.clear();
+      renderShares(); renderProjects(); renderFiles();
+    }
+    scanCloudActive = false; scanCloudUnconfirmed = false; scanCloudKey = ''; scanCloudChecked = 0; scanCloudPending = null;
+  }
+  if (scanSyncSettingsVisible() && ((!force && prev === st.status) || st.status !== 'ok')) refreshScanSyncSettings();
+  if ($('titleVer') && st.version) $('titleVer').textContent = verLabel(st.version);
+  applyConnUI(st);
+  applyFindBox(st);
+  const wasDriveShown = S.driveServerOn !== false;
+  if (st.status === 'ok') S.driveServerOn = st.driveEnabled !== false;
+  const showDrive = S.driveServerOn !== false;
+  applyDriveAvailability();
+  if (wasDriveShown && !showDrive && S.driveOn) {
+    S.driveOn = false;
+    S.drivePath = '';
+    setDriveChrome(false);
+  }
+
+  // Cloud availability can recover without the storage connection changing state.
+  // Keep checking locally; successful backend results retain their own two-minute cache.
+  if ((st.status === 'ok' || st.status === 'offline') && st.configured !== false &&
+      (force || cloudAvailabilityKey !== cloudContextKey() ||
+       (!cloudAvailabilityBusy && Date.now() - cloudAvailabilityAt >= 15000))) {
+    refreshCloudAvailability(!!force || !C.view || !C.view.available);
+  }
+  if (st.status === 'ok') {
+    if (force || prev !== 'ok' || viewNeedsRefresh) return refreshConnectedView(force || prev !== 'ok');
+    if (wasDriveShown && !showDrive) {
+      if (!S.share && S.shares.length) S.share = S.shares[0];
+      renderShares();
+      if (S.share) await loadShareContent();
+      else { renderProjects(); renderFiles(); }
+    } else if (!wasDriveShown && showDrive) {
+      renderShares();
+    }
+    return;
+  }
+
+  if (await refreshScanCloud(st, !!force || prev !== st.status)) return;
+  if (seq !== stateProbeSeq) return;
+  const first = prev == null;
+  const leftOk = prev === 'ok';
+  if (force || first || leftOk) {
+    ++viewRefreshSeq;
+    ++fileLoadSeq;
+    viewRefreshBusy = false;
+    viewNeedsRefresh = true;
+    S.scanListNotice = ''; S.scanFilesNotice = '';
+    S.shares = []; S.projects = []; S.files = []; S.recycleOn = false; S.recycle = [];
+    renderShares(); renderProjects(); renderFiles();
+    if (!(st.configured && st.status === 'offline' && scanCloudUnconfirmed && scanCloudKey === scanSyncContextKey())) parkPlaces();
+  }
+  if (!st.configured && (first || prevConfigured)) openConn();
+}
+
+async function refreshConnectedView(force) {
+  if (viewRefreshBusy && !force) return;
+  const seq = ++viewRefreshSeq;
+  ++fileLoadSeq;
+  const current = () => seq === viewRefreshSeq && S.state?.status === 'ok';
+  viewRefreshBusy = true;
+  try {
+    const loaded = await loadShares(current);
+    if (!current()) return;
+    viewNeedsRefresh = !loaded;
+    if (loaded) {
+      await syncPlaces(current);
+      if (current()) refreshMyRole().then(() => refreshTaskEntry());
+    }
+  } finally {
+    if (seq === viewRefreshSeq) viewRefreshBusy = false;
   }
 }
 
@@ -559,9 +656,32 @@ function setOfflineMask(on, title) {
   if (t && title) t.textContent = title;
 }
 
+function renderOfflineStorage(st) {
+  if (usingScanCloud(st)) {
+    if (storageFrame) storageTabs.cloudAccess('available');
+    $('connDot').className='dot ok'; $('connText').textContent=(connectionName(st) || '储存端') + ' · 云端';
+    setOfflineMask(false);
+    return;
+  }
+  const access = cloudAccessForStorage(st);
+  const title = $('offlineMaskText');
+  const cloud = $('offlineCloud');
+  if (title) title.hidden = access === 'available';
+  if (cloud) cloud.hidden = access !== 'available';
+  if (storageFrame) storageTabs.cloudAccess(access);
+  $('connDot').className = 'dot ' + (access === 'available' ? 'ok' : access === 'denied' ? 'offline' : 'wait');
+  $('connText').textContent = access === 'available' ? '云端可用' :
+    access === 'denied' ? connectionFailureText(st) :
+    access === 'unknown' ? '暂时无法检查云端权限' : '正在检查云端权限…';
+  if (access === 'denied') setOfflineMask(true, '储存端已下线');
+  else setOfflineMask(true, access === 'unknown' ? '暂时无法检查云端权限' : '正在检查云端权限…');
+}
+
 function applyConnUI(st) {
   const dot = $('connDot'), txt = $('connText'), notice = $('notice');
-  if (st.status === 'ok' && st.serverName) S.lastServerName = st.serverName;
+  if (st.status === 'ok' && st.serverName) {
+    S.lastConnectedServer = { host: st.host, port: st.port, name: st.serverName };
+  }
 
   if (st.status === 'ok') {
     dot.className = 'dot ok';
@@ -575,7 +695,7 @@ function applyConnUI(st) {
   }
   if ($('connPendingBox')) $('connPendingBox').hidden = st.status !== 'pending';
   if (st.status === 'pending') {
-    const who = st.serverName || S.lastServerName || st.host || '储存端';
+    const who = connectionName(st) || '储存端';
     dot.className = 'dot wait';
     txt.textContent = '等待批准';
     notice.className = 'banner warn';
@@ -587,11 +707,8 @@ function applyConnUI(st) {
     return;
   }
   if (st.configured && st.status === 'offline') {
-    dot.className = 'dot offline';
-    const name = S.lastServerName || st.serverName || st.host || '';
-    txt.textContent = `储存端已下线（${name}）`;
     notice.hidden = true;
-    setOfflineMask(true, '储存端已下线');
+    renderOfflineStorage(st);
     finishConnUI(st);
     return;
   }
@@ -616,11 +733,25 @@ function samePeer(host, port, otherHost, otherPort) {
   return String(host || '') === String(otherHost || '') && p1 === p2;
 }
 
+function connectionName(st) {
+  if (!st) return '';
+  if (st.serverName) return st.serverName;
+  const last = S.lastConnectedServer;
+  if (last && samePeer(last.host, last.port, st.host, st.port)) return last.name;
+  return st.host || '';
+}
+
+function connectionFailureText(st) {
+  const name = connectionName(st);
+  return name ? `储存端已下线（${name}）` : '储存端已下线';
+}
+
 function hideConnMenu() {
   if ($('connMenu')) $('connMenu').hidden = true;
 }
 
 function finishConnUI(st) {
+  if (storageFrame) return;
   if (!peerWatchOn(st)) {
     S.others = [];
     stopPeerPoll();
@@ -657,19 +788,21 @@ async function scanPeers() {
   if (Array.isArray(servers)) {
     S.others = servers.filter((s) => !s.current).map((s) => ({
       installId: s.installId, serverName: s.name, host: s.host, apiPort: s.port,
-      online: !!s.online, known: !!s.known, version: s.version,
+      online: !!s.online, discovered: !!s.discovered, known: !!s.known, version: s.version,
     }));
   } else {
     const rows = Array.isArray(list) ? list : [];
-    S.others = rows.filter((s) => !samePeer(cur.host, cur.port, s.host, s.apiPort));
+    S.others = rows.filter((s) => !samePeer(cur.host, cur.port, s.host, s.apiPort))
+      .map((s) => ({ ...s, discovered: true }));
   }
   renderConnPeers();
 }
 
 function peerSub(s) {
   const parts = [];
-  if (s.online === false) parts.push('离线');
-  else if (s.online) parts.push('在线');
+  if (s.online) parts.push('在线');
+  else if (s.discovered) parts.push('已发现');
+  else if (s.known) parts.push('未验证');
   if (s.known === false) parts.push('首次连接需管理员批准');
   if (s.version) parts.push(verLabel(s.version));
   return parts.join(' · ');
@@ -693,7 +826,7 @@ function renderConnPeers() {
     return;
   }
   const cur = S.state || {};
-  const curName = cur.serverName || S.lastServerName || '当前';
+  const curName = connectionName(cur) || '当前';
   const route = cur.route === 'lan' ? '局域网直连' : (cur.route === 'zt' ? 'ZeroTier' : '');
   const curLine = `<button type="button" class="cur" disabled>${esc(curName)}<span class="sub">当前${route ? ' · ' + route : ''}</span></button>`;
   // 不显示 IP：用户只认名字，线路由用户端自己挑最快的
@@ -716,13 +849,21 @@ function toggleConnMenu(e) {
   if (e) e.stopPropagation();
   const menu = $('connMenu');
   if (!menu || !$('connText') || !$('connText').classList.contains('on')) return;
+  $('scanFolderMenu').hidden = true;
   menu.hidden = !menu.hidden;
 }
 
-let findLoad = 0;
 let findIdx = 0;
+let findOpen = false;
+let findState = newFindState();
+
+function newFindState() {
+  return { request: null, error: false, projects: new Map(), pending: new Set(),
+    roots: new Set(), visible: [], remote: false, query: '', rev: 0, timer: 0, refreshing: false };
+}
 
 function hideFindMenu() {
+  findOpen = false;
   if ($('findMenu')) $('findMenu').hidden = true;
 }
 
@@ -730,75 +871,189 @@ function findPath(it) {
   if (!it) return '';
   if (it.kind === 'drive') return ['我的网盘', it.rel, it.name].filter(Boolean).join(' / ');
   if (it.kind === 'scan') return [it.shareName, it.rel, it.name].filter(Boolean).join(' / ');
-  return [it.shareName, it.type, it.projectName, it.category, it.rel, it.name].filter(Boolean).join(' / ');
+  return [it.shareName, it.type, it.projectRoot ? '' : it.projectName, it.category, it.rel, it.name].filter(Boolean).join(' / ');
 }
 
 function filterFind(q) {
   q = String(q || '').trim().toLowerCase();
   if (!q) return [];
-  const scored = [];
-  (S.catalog || []).forEach((it) => {
+  const ranked = [[], [], [], []];
+  const seen = new Set();
+  const add = (it) => {
     const name = String(it.name || '').toLowerCase();
-    const path = findPath(it).toLowerCase();
-    let rank = 0;
-    if (name.startsWith(q)) rank = 3;
+    let rank;
+    if (name === q) rank = 0;
+    else if (name.startsWith(q)) rank = 1;
     else if (name.includes(q)) rank = 2;
-    else if (path.includes(q)) rank = 1;
-    if (rank) scored.push({ it, rank });
-  });
-  scored.sort((a, b) => b.rank - a.rank || natCmp(findPath(a.it), findPath(b.it)));
-  return scored.slice(0, 30).map((x) => x.it);
+    else if (findPath(it).toLowerCase().includes(q)) rank = 3;
+    else return;
+    const key = JSON.stringify([it.kind, it.shareId || '', it.projectId || '', it.category || '',
+      it.rel || '', it.name, !!it.isDir, !!it.projectRoot]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    ranked[rank].push(it);
+  };
+  for (const it of S.catalog || []) add(it);
+  for (const it of findState.visible) if (S.shares.some((share) => share.id === it.shareId)) add(it);
+  for (const share of S.shares || []) {
+    if (isScanShare(share)) continue;
+    for (const p of findState.projects.get(share.id) || []) {
+      if (!p.id || !p.name || findState.roots.has(JSON.stringify([share.id, p.id]))) continue;
+      add({ kind: 'project', shareId: share.id, shareName: share.name, projectId: p.id,
+        projectName: p.name, type: p.type, name: p.name, isDir: true, projectRoot: true });
+    }
+  }
+  const hits = [];
+  for (const group of ranked) {
+    group.sort((a, b) => Number(!!b.isDir) - Number(!!a.isDir) || natCmp(findPath(a), findPath(b)));
+    hits.push(...group.slice(0, 30 - hits.length));
+    if (hits.length === 30) break;
+  }
+  return hits;
 }
 
 function applyFindBox(st) {
   const box = $('findBox');
-  const on = !!(st && st.status === 'ok' && st.catalogRev > 0);
+  const cloud = usingScanCloud(st);
+  const on = cloud || !!(st && st.status === 'ok' && (st.catalogQuery || st.catalogRev > 0));
   if (box) box.hidden = !on;
-  if (!on) {
-    S.catalog = [];
-    S.catalogRev = 0;
-    S.catalogKey = '';
-    hideFindMenu();
-    return;
-  }
-  const key = (st.host || '') + ':' + (st.port || '');
-  if (S.catalogKey !== key) {
+  const key = on ? (st.host || '') + ':' + (st.port || '') + (cloud ? ':cloud:' + scanCloudKey : '') : '';
+  const remote = cloud || !!st?.catalogQuery;
+  if (S.catalogKey !== key || !on || findState.remote !== remote) {
+    clearTimeout(findState.timer);
     S.catalogKey = key;
     S.catalog = [];
     S.catalogRev = 0;
+    findState = newFindState();
+    findState.remote = remote;
     hideFindMenu();
   }
-  if (st.catalogRev !== S.catalogRev) loadFindCatalog(st.catalogRev);
+  if (!on) return;
+  if (remote) {
+    findState.rev = st.catalogRev || 0;
+    const wasRefreshing = findState.refreshing;
+    findState.refreshing = !!st.catalogRefreshing;
+    scheduleFindQuery();
+    if (wasRefreshing !== findState.refreshing) renderFind();
+  } else if (st.catalogRev !== S.catalogRev && !findState.request) {
+    loadFindCatalog(st.catalogRev);
+  }
 }
 
 async function loadFindCatalog(rev) {
-  const n = ++findLoad;
-  const key = S.catalogKey;
-  const resp = await quiet(api().SearchCatalog);
-  if (n !== findLoad || key !== S.catalogKey) return;
-  if (typeof document === 'undefined' || !document.getElementById) return;
-  if (!resp || !Array.isArray(resp.items)) {
-    S.catalog = [];
-    return;
-  }
-  S.catalog = resp.items;
-  S.catalogRev = resp.rev || rev;
+  const state = findState;
+  state.error = false;
+  const request = quiet(api().SearchCatalog);
+  state.request = request;
   renderFind();
+  const resp = await request;
+  if (state !== findState) return;
+  state.request = null;
+  if (!resp || !Array.isArray(resp.items)) {
+    state.error = true;
+  } else {
+    S.catalog = resp.items;
+    S.catalogRev = resp.rev || rev;
+    state.roots = new Set(resp.items.filter((it) => it.projectRoot)
+      .map((it) => JSON.stringify([it.shareId, it.projectId])));
+  }
+  renderFind();
+}
+
+function scheduleFindQuery(refresh = false) {
+  const state = findState;
+  if (!state.remote || !findOpen) return;
+  const query = $('findQ').value.trim();
+  const changed = state.query !== query;
+  if (!changed && (state.timer || state.request || (!refresh && !state.error && state.queryRev === state.rev))) return;
+  clearTimeout(state.timer);
+  state.timer = 0;
+  state.request = null;
+  state.query = query;
+  state.queryRev = state.rev;
+  state.error = false;
+  if (changed) {
+    state.roots.clear();
+    S.catalog = [];
+  }
+  if (!query) return;
+  const revision = state.rev;
+  state.timer = setTimeout(async () => {
+    state.timer = 0;
+    const request = quiet(usingScanCloud() ? api().ScanCloudFind : api().SearchCatalogFor, query, refresh);
+    state.request = request;
+    const resp = await request;
+    if (state !== findState || state.request !== request) return;
+    state.request = null;
+    if (!resp || !Array.isArray(resp.items)) {
+      state.error = true;
+    } else {
+      S.catalog = resp.items;
+      state.queryRev = typeof resp.rev === 'number' ? resp.rev : revision;
+      state.refreshing = !!resp.refreshing;
+    }
+    renderFind();
+  }, 250);
+}
+
+function rememberFindVisible(base, rel, entries) {
+  findState.visible = entries.filter((entry) => entry.name).map((entry) => ({
+    ...base, rel: entry.relPath ? joinScanPath(rel, entry.relPath) : rel,
+    name: entry.name, isDir: !!entry.isDir, fileId: entry.id,
+  }));
+  renderFind();
+}
+
+function rememberFindProjects(state, shareId, projects) {
+  if (state !== findState || !Array.isArray(projects)) return;
+  state.projects.set(shareId, projects);
+  renderFind();
+}
+
+function loadFindProjects() {
+  const state = findState;
+  if (!S.catalogKey || !findOpen || !$('findQ')?.value.trim() || state.roots.size) return;
+  for (const share of S.shares || []) {
+    if (state.pending.size >= 3) return;
+    if (isScanShare(share) || state.projects.has(share.id) || state.pending.has(share.id)) continue;
+    state.pending.add(share.id);
+    quiet(api().Projects, share.id).then((projects) => {
+      if (state !== findState) return;
+      state.pending.delete(share.id);
+      if (Array.isArray(projects) || !state.projects.has(share.id)) {
+        state.projects.set(share.id, projects || []);
+      }
+      loadFindProjects();
+      renderFind();
+    });
+  }
 }
 
 function renderFind() {
   const menu = $('findMenu');
   const input = $('findQ');
   if (!menu || !input) return;
-  const hits = filterFind(input.value);
-  if (!hits.length) {
+  if (!findOpen || !input.value.trim() || $('findBox').hidden) {
     menu.hidden = true;
     menu.innerHTML = '';
     return;
   }
+  const hits = filterFind(input.value);
+  if (!hits.length) {
+    const status = findState.error ? '搜索暂时无法完成，正在等待重试。' :
+      findState.refreshing ? '正在更新索引，结果会自动刷新…' :
+      (findState.timer || findState.request || findState.pending.size || (findState.remote && findState.rev === 0))
+        ? '正在查找文件和文件夹…' : '没有找到匹配的文件或文件夹。';
+    menu.innerHTML = `<div class="find-status" role="status">${status}</div>`;
+    menu.hidden = false;
+    return;
+  }
   if (findIdx >= hits.length) findIdx = hits.length - 1;
   if (findIdx < 0) findIdx = 0;
-  menu.innerHTML = hits.map((it, i) => `<button type="button" data-i="${i}" class="${i === findIdx ? 'on' : ''}">${esc(it.name)}<span class="sub">${esc(findPath(it))}</span></button>`).join('');
+  menu.innerHTML = hits.map((it, i) => `<button type="button" data-i="${i}" class="${i === findIdx ? 'on' : ''}">${esc(it.name)}<span class="sub">${it.isDir ? '文件夹 · ' : ''}${esc(findPath(it))}</span></button>`).join('');
+  if (findState.refreshing) {
+    menu.insertAdjacentHTML('beforeend', '<div class="find-status" role="status">正在更新索引，结果会自动刷新…</div>');
+  }
   menu.hidden = false;
   menu.querySelectorAll('button').forEach((b) => {
     b.onclick = (e) => {
@@ -812,6 +1067,7 @@ async function openFindHit(hit) {
   hideFindMenu();
   if ($('findQ')) $('findQ').value = '';
   if (!hit) return;
+  S.scanSyncView = null;
   setView('files');
   S.recycleOn = false;
   S.selected.clear();
@@ -825,15 +1081,10 @@ async function openFindHit(hit) {
     S.project = null;
     S.category = '';
     S.catPath = '';
-    S.scanPath = hit.rel || '';
+    S.scanPath = hit.isDir ? joinScanPath(hit.rel, hit.name) : (hit.rel || '');
     renderShares();
     await loadScan();
-    S.selected.clear();
-    if (hit.isDir) {
-      const folder = (S.projects || []).find((p) => p.id === hit.fileId);
-      if (folder) S.project = folder;
-      renderProjects();
-    } else if (hit.fileId) {
+    if (!hit.isDir && hit.fileId) {
       S.selected.add(hit.fileId);
       renderFiles();
     }
@@ -846,12 +1097,13 @@ async function openFindHit(hit) {
     S.category = '';
     S.catPath = '';
     S.scanPath = '';
-    S.drivePath = hit.rel || '';
+    S.drivePath = hit.isDir ? joinScanPath(hit.rel, hit.name) : (hit.rel || '');
     renderShares();
     await loadDriveFiles();
-    S.selected.clear();
-    if (hit.fileId) S.selected.add(hit.fileId);
-    renderDriveFiles();
+    if (!hit.isDir && hit.fileId) {
+      S.selected.add(hit.fileId);
+      renderDriveFiles();
+    }
     return;
   }
   const share = (S.shares || []).find((s) => s.id === hit.shareId);
@@ -861,41 +1113,382 @@ async function openFindHit(hit) {
   S.scanPath = '';
   S.project = { id: hit.projectId };
   S.category = hit.category || '';
-  S.catPath = hit.rel || '';
+  S.catPath = hit.isDir ? '' : (hit.rel || '');
+  if (hit.isDir && !hit.projectRoot) enterProjectDir({ name: hit.name, relPath: hit.rel });
   renderShares();
   await loadProjects();
-  const file = (S.files || []).find((f) => f.name === hit.name);
-  if (file) {
-    S.selected.clear();
-    S.selected.add(file.id);
-    renderFiles();
+  if (!hit.isDir) {
+    const files = S.files || [];
+    const file = files.find((f) => !f.isDir && f.id === hit.fileId) || files.find((f) => !f.isDir && f.name === hit.name);
+    if (file) {
+      S.selected.add(file.id);
+      renderFiles();
+    }
   }
 }
 
 // ------------------------------------------------------------------ 第 1 层：共享
 
-async function loadShares() {
+async function loadShares(current) {
   const list = await quiet(api().Shares);
-  if (!list) return;
+  if (!current() || !list) return false;
   S.shares = list;
+  loadFindProjects();
   // 之前选中的共享还在就保持，避免刷新后跳回第一个
   if (S.share) S.share = list.find((x) => x.id === S.share.id) || null;
   if (!S.share && list.length) S.share = list[0];
   renderShares();
+  refreshScanSyncSettings();
   if (S.recycleOn) {
     await loadRecycle();
-    return;
+    return true;
   }
   if (S.driveOn) {
     renderShares();
     await loadDriveFiles();
-    return;
+    return true;
   }
-  await loadShareContent();
+  return (await loadShareContent()) !== false;
 }
 
 function isScanShare(s) {
   return !!(s && s.kind === 'scan');
+}
+
+let scanSyncKey = '';
+let scanSyncSettings = new Map();
+let scanSyncLoadSeq = 0;
+let scanSyncBusy = false;
+let scanSyncHTML = '';
+const scanSyncRuleTabs = new Map();
+let scanSyncLocationFocus = null;
+
+function scanSyncContextKey() {
+  const user = S.account?.loggedIn ? S.account.user : null;
+  return JSON.stringify([cloudContextKey(), user?.id || user?.email || user?.username || '']);
+}
+
+function scanSyncAvailable() {
+  return typeof api().ScanSyncSettings === 'function' && typeof api().SetScanSyncTarget === 'function' &&
+    typeof api().SetScanFolderSync === 'function' && typeof api().PickScanSyncDirectory === 'function';
+}
+
+function canScanSync(share) {
+  return scanSyncAvailable() && isScanShare(share) && !!share.canDownload;
+}
+
+function scanSyncShare(id) {
+  return scanSyncKey === scanSyncContextKey() ? scanSyncSettings.get(id) : undefined;
+}
+
+function scanSyncSettingsVisible() {
+  return S.view === 'settings' && S.setTab === 'scanSync';
+}
+
+function scanSyncRules(setting, kind = 'folders') {
+  return new Map(Object.entries(setting?.[kind] || {}).map(([path, enabled]) => [path.toLowerCase(), enabled]));
+}
+
+function scanSyncRule(rules, path) {
+  let rel = path.toLowerCase();
+  while (true) {
+    if (rules.has(rel)) return { path: rel, enabled: rules.get(rel) };
+    if (!rel) return null;
+    rel = parentScanPath(rel);
+  }
+}
+
+function scanSyncFileEnabled(path, fileRules, folderRules) {
+  return fileRules.get(path.toLowerCase()) ?? !!scanSyncRule(folderRules, parentScanPath(path))?.enabled;
+}
+
+function scanEntryPath(f) {
+  const dir = f.relPath ? joinScanPath(S.scanPath, f.relPath) : S.scanPath;
+  return joinScanPath(dir, f.name);
+}
+
+function localScanFileTarget(f) {
+  if (!f || f.isDir || S.driveOn || S.recycleOn || !canScanSync(S.share)) return null;
+  const shareId = S.share.id;
+  const folder = S.scanPath;
+  const context = scanSyncContextKey();
+  return {
+    shareId, path: scanEntryPath(f),
+    current: () => S.view === 'files' && !S.driveOn && !S.recycleOn && canScanSync(S.share) &&
+      S.share.id === shareId && S.scanPath === folder && scanSyncContextKey() === context,
+  };
+}
+
+function scanSyncFolderStatus(setting) {
+  if (setting?.running) return [' running', '正在同步'];
+  if (setting?.error || setting?.conflicts > 0) return [' pending', '同步有待处理'];
+  if (setting?.lastSync) return [' done', '同步完成'];
+  return [' pending', '等待同步'];
+}
+
+function scanSyncMark(rules, path, setting) {
+  if (!rules) return '';
+  const [cls, label] = scanSyncRule(rules, path)?.enabled ? scanSyncFolderStatus(setting) : ['', '未开启同步'];
+  return `<span class="scan-sync-mark${cls}" title="${label}" aria-label="${label}" role="img">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M20 7v5h-5M4 17v-5h5M20 12a8 8 0 0 0-13.5-5.8M4 12a8 8 0 0 0 13.5 5.8"/>
+    </svg>
+  </span>`;
+}
+
+function scanSyncMarkKey(setting) {
+  return JSON.stringify([setting?.localRoot, setting?.folders, setting?.files, setting?.lastSync,
+    setting?.downloaded, setting?.removed, ...scanSyncFolderStatus(setting)]);
+}
+
+async function refreshScanSyncSettings() {
+  if (!scanSyncAvailable()) return;
+  const key = scanSyncContextKey();
+  const seq = ++scanSyncLoadSeq;
+  let list;
+  try {
+    list = await api().ScanSyncSettings();
+  } catch (e) {
+    if (seq === scanSyncLoadSeq && key === scanSyncContextKey() && scanSyncSettingsVisible()) {
+      renderScanSyncSettings(String(e?.message || e));
+    }
+    return;
+  }
+  if (seq !== scanSyncLoadSeq || key !== scanSyncContextKey()) return;
+  const shareId = S.share?.id;
+  const oldMarkKey = scanSyncMarkKey(scanSyncSettings.get(shareId));
+  const oldKey = scanSyncKey;
+  scanSyncSettings = new Map((Array.isArray(list) ? list : []).map((setting) => [setting.shareId, setting]));
+  scanSyncKey = key;
+  if (scanSyncSettingsVisible()) renderScanSyncSettings();
+  if (canScanSync(S.share) && !S.driveOn && !S.recycleOn &&
+      (oldKey !== key || oldMarkKey !== scanSyncMarkKey(scanSyncShare(shareId)))) {
+    renderProjects();
+    renderFiles();
+  }
+}
+
+function scanSyncSettingsCard(id) {
+  return [...$('scanSyncList').querySelectorAll('[data-share-id]')].find((card) => card.dataset.shareId === id);
+}
+
+function renderScanSyncSettings(error = '') {
+  const el = $('scanSyncList');
+  const ready = scanSyncKey === scanSyncContextKey();
+  const configured = ready ? scanSyncSettings : new Map();
+  const downloadable = new Map(S.shares.filter(canScanSync).map((share) => [share.id, share.name]));
+  const shares = new Map(downloadable);
+  configured.forEach((setting, id) => {
+    if (!shares.has(id)) shares.set(id, setting.name || id);
+  });
+  const online = S.state?.status === 'ok' || usingScanCloud();
+  const fileSyncSupported = typeof api().SetScanFileSync === 'function';
+  let canRun = false;
+  let html = '';
+  if (error) html += `<p class="scan-sync-branch-status err" role="status">${esc(error)}</p>`;
+  if (!scanSyncAvailable()) {
+    html += '<p class="hint">当前版本不支持下载同步。</p>';
+  } else if (!S.account?.loggedIn) {
+    html += '<p class="hint">请先登录本站账号，再设置下载同步。</p>';
+  } else if (!ready && !error) {
+    html += '<p class="hint" role="status">正在读取同步设置…</p>';
+  } else if (!shares.size) {
+    html += `<p class="hint">${online ? '当前没有可下载的扫描共享。' : '连接储存端后可设置扫描共享。'}</p>`;
+  } else {
+    shares.forEach((name, id) => {
+      const setting = configured.get(id) || {};
+      const canStart = online && downloadable.has(id);
+      const localRoot = setting.localRoot || '';
+      const folders = setting.folders || {};
+      const files = setting.files || {};
+      const active = Object.values(folders).some(Boolean) || Object.values(files).some(Boolean);
+      canRun ||= canStart && active;
+      const rootEnabled = !!folders[''];
+      const fileTab = fileSyncSupported && scanSyncRuleTabs.get(id) === 'files';
+      const rules = fileTab ? files : folders;
+      const children = Object.keys(rules).filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+      const lastSync = setting.lastSync ? new Date(setting.lastSync) : null;
+      const time = lastSync && Number.isFinite(lastSync.getTime()) ? lastSync.toLocaleString('zh-CN', { hour12: false }) : '';
+      const summary = setting.running ? '正在同步…' : active && !online ? '等待连接储存端' :
+        active && !canStart ? '共享当前不可访问' : time ?
+          `最近同步 ${time} · 下载 ${setting.downloaded || 0} · 清除 ${setting.removed || 0}` :
+          active ? '等待首次同步' : '';
+      const conflicts = setting.conflicts > 0 ? ` · 已保留 ${setting.conflicts} 个有冲突的本机文件` : '';
+      html += `<section class="scan-sync-card" data-share-id="${esc(id)}">
+        <h3>${esc(name)}</h3>
+        <div class="row">
+          <input type="text" class="mono scan-sync-folder" value="${esc(localRoot)}" readonly aria-label="${esc(name)}的本机同步位置" placeholder="未选择本机位置">
+          <button class="btn sm" type="button" data-action="pick">${localRoot ? '更改位置' : '选择位置'}</button>
+          ${localRoot ? '<button class="btn sm" type="button" data-action="open">打开</button>' : ''}
+        </div>
+        <div class="row">
+          <label class="chk"><input type="checkbox" data-action="keep" ${setting.keepDeleted ? 'checked' : ''} ${localRoot ? '' : 'disabled'}> 储存端删除文件时，保留本机副本</label>
+        </div>
+        ${summary ? `<span class="scan-sync-branch-status">${esc(summary + conflicts)}</span>` : ''}
+        ${setting.notice ? `<span class="scan-sync-branch-status">${esc(setting.notice)}</span>` : ''}
+        ${setting.error ? `<span class="scan-sync-branch-status err" role="status">${esc(setting.error)}</span>` : ''}
+        ${fileSyncSupported ? `<div class="scan-sync-rule-tabs" role="group" aria-label="${esc(name)}的同步分类">
+          <button class="btn sm" type="button" data-action="rule-tab" data-rule-kind="folders" aria-pressed="${!fileTab}">文件夹同步</button>
+          <button class="btn sm" type="button" data-action="rule-tab" data-rule-kind="files" aria-pressed="${fileTab}">文件同步</button>
+        </div>` : ''}
+        ${fileTab ? '' : `<div class="row">
+          <label class="chk"><input type="checkbox" data-action="root" ${rootEnabled ? 'checked' : ''} ${rootEnabled || (canStart && localRoot) ? '' : 'disabled'}> 同步整个共享</label>
+        </div>`}
+        ${children.length ? `<div class="scan-sync-branches">${children.map((rel) => `
+          <div class="scan-sync-branch">
+            <div class="scan-sync-branch-text">${esc(rel)}
+              <span class="scan-sync-branch-status">${rules[rel] ? '已开启同步' : '已停止同步'}</span>
+            </div>
+            <button class="btn sm" type="button" data-action="branch" data-rule-kind="${fileTab ? 'files' : 'folders'}" data-path="${esc(rel)}" ${rules[rel] || (canStart && localRoot) ? '' : 'disabled'}>${rules[rel] ? '停止同步' : '继续同步'}</button>
+          </div>`).join('')}</div>` : fileTab ? '<p class="hint scan-sync-rule-empty">尚未设置单独同步的文件。</p>' : ''}
+      </section>`;
+    });
+  }
+  if (canRun && typeof api().RunScanSync === 'function') {
+    html += '<div><button class="btn sm" type="button" data-action="run">立即同步</button></div>';
+  }
+  if (html !== scanSyncHTML) {
+    scanSyncHTML = html;
+    el.innerHTML = html;
+  }
+  if (scanSyncLocationFocus?.key === scanSyncContextKey() && scanSyncSettingsVisible()) {
+    const button = scanSyncSettingsCard(scanSyncLocationFocus.id)?.querySelector('[data-action="pick"]');
+    if (button) {
+      scanSyncLocationFocus = null;
+      button.scrollIntoView?.({ block: 'nearest' });
+      button.focus();
+    }
+  }
+}
+
+async function mutateScanSync(action) {
+  if (scanSyncBusy) return;
+  const key = scanSyncContextKey();
+  scanSyncBusy = true;
+  try {
+    await action(() => key === scanSyncContextKey());
+  } catch (e) { /* call 已显示错误 */ }
+  finally {
+    try { await refreshScanSyncSettings(); }
+    finally { scanSyncBusy = false; }
+  }
+}
+
+function toggleScanSyncRule(id, path, kind, enabled) {
+  if (!S.account?.loggedIn) {
+    toast('请先登录本站账号，再开启下载同步', true);
+    return;
+  }
+  return mutateScanSync(async (current) => {
+    if (scanSyncKey !== scanSyncContextKey()) await refreshScanSyncSettings();
+    if (!current()) return;
+    const setting = scanSyncShare(id);
+    if (enabled === undefined) {
+      const folders = scanSyncRules(setting);
+      enabled = kind === 'files' ? !scanSyncFileEnabled(path, scanSyncRules(setting, 'files'), folders) : !scanSyncRule(folders, path)?.enabled;
+    }
+    if (enabled && !setting?.localRoot) {
+      scanSyncRuleTabs.set(id, kind);
+      scanSyncLocationFocus = { id, key: scanSyncContextKey() };
+      setView('settings', 'scanSync');
+      toast('请先为此共享选择本机同步位置');
+      return;
+    }
+    const setRule = kind === 'files' ? api().SetScanFileSync : api().SetScanFolderSync;
+    await call(setRule, id, path, enabled);
+    toast(enabled ? '已开启下载同步' : '已停止同步，已下载的文件继续保留');
+  });
+}
+
+function applyScanSyncMenu(menu, path, kind = 'folders') {
+  const sync = menu.querySelector('[data-act="sync"]');
+  const local = menu.querySelector('[data-act="open-local"]');
+  sync.hidden = path === null;
+  local.hidden = true;
+  if (sync.hidden) return;
+  const shareId = S.share.id;
+  const scanPath = S.scanPath;
+  const key = scanSyncContextKey();
+  const setting = scanSyncShare(shareId);
+  const folders = scanSyncRules(setting);
+  const enabled = kind === 'files' ? scanSyncFileEnabled(path, scanSyncRules(setting, 'files'), folders) : scanSyncRule(folders, path)?.enabled;
+  sync.textContent = enabled ? '停止同步' : '下载并同步';
+  local.hidden = kind === 'files' || !enabled || !setting?.localRoot || typeof api().OpenScanSyncFolder !== 'function';
+
+  const current = () => key === scanSyncContextKey() && S.share?.id === shareId &&
+    S.scanPath === scanPath && !S.driveOn && !S.recycleOn && canScanSync(S.share);
+  const close = menu.id === 'fileMenu' ? hideFileMenu : () => { menu.hidden = true; };
+  sync.onclick = () => {
+    close();
+    if (current()) toggleScanSyncRule(shareId, path, kind);
+  };
+  local.onclick = () => {
+    if (local.hidden) return;
+    close();
+    if (current()) call(api().OpenScanSyncFolder, shareId, path).catch(() => {});
+  };
+}
+
+function openScanFolderMenu(name, e) {
+  const share = S.share;
+  if (!share || (!canScanSync(share) && !share.canUpload)) return;
+  hideMenus();
+  const menu = $('scanFolderMenu');
+  menu.querySelector('[data-act="list-synced"]').hidden = true;
+  const path = joinScanPath(S.scanPath, name);
+  const key = scanSyncContextKey();
+  const current = () => key === scanSyncContextKey() && S.share?.id === share.id && path === joinScanPath(S.scanPath, name);
+  applyScanSyncMenu(menu, canScanSync(share) ? path : null);
+  const rename = menu.querySelector('[data-act="rename"]');
+  rename.hidden = !share.canUpload;
+  rename.onclick = () => {
+    menu.hidden = true;
+    if (current()) renameItem({ name, isDir: true }).catch(() => {});
+  };
+  placeMenu(menu, e);
+}
+
+function openScanShareMenu(share, e) {
+  hideMenus();
+  if (!canScanSync(share) || typeof api().OpenScanSyncFolder !== 'function') return;
+  e.preventDefault();
+  const key = scanSyncContextKey();
+  const menu = $('scanFolderMenu');
+  applyScanSyncMenu(menu, null);
+  menu.querySelector('[data-act="rename"]').hidden = true;
+  const list = menu.querySelector('[data-act="list-synced"]');
+  list.hidden = false;
+  list.onclick = () => {
+    menu.hidden = true;
+    if (key === scanSyncContextKey()) browseShare(share.id, true);
+  };
+  placeMenu(menu, e);
+}
+
+function currentScanSyncView() {
+  const view = S.scanSyncView;
+  if (view && view.shareId === S.share?.id && view.key === scanSyncContextKey() && canScanSync(S.share)) return view;
+  return null;
+}
+
+function renderSyncedFolders(view, el) {
+  const setting = scanSyncShare(view.shareId);
+  const rules = scanSyncRules(setting);
+  const paths = Object.entries(setting?.folders || {}).filter(([, enabled]) => enabled).map(([path]) => path);
+  paths.sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  const items = paths.filter((path) => matchName(path || '整个共享', view.query));
+  if (!items.length) {
+    el.innerHTML = `<div class="empty">${paths.length ? '没有匹配的同步文件夹' : '此共享还没有开启同步的文件夹'}</div>`;
+    return;
+  }
+  el.innerHTML = items.map((path) => `<button type="button" class="item scan-sync-folder-link" data-synced-path="${esc(path)}">
+    <span class="scan-folder-label"><span>${esc(path || '整个共享')}</span>${scanSyncMark(rules, path, setting)}</span>
+  </button>`).join('');
+  el.querySelectorAll('[data-synced-path]').forEach((button) => {
+    button.onclick = () => {
+      if (currentScanSyncView() === view) call(api().OpenScanSyncFolder, view.shareId, button.dataset.syncedPath).catch(() => {});
+    };
+  });
 }
 
 async function loadShareContent() {
@@ -903,8 +1496,7 @@ async function loadShareContent() {
     S.project = null;
     S.category = '';
     S.catPath = '';
-    await loadScan();
-    return;
+    return loadScan();
   }
   S.scanPath = '';
   await loadProjects();
@@ -967,19 +1559,12 @@ function renderShares() {
     return `
     <div class="item share-item${!S.recycleOn && S.share && s.id === S.share.id ? ' on' : ''}" data-id="${esc(s.id)}">
       <div class="share-main">${esc(s.name)}<div class="meta">${sharePermText(s)}</div></div>
-      ${pin}
+      <div class="share-place">${pin}${usingScanCloud() ? '<span class="scan-cloud-badge">云端</span>' : ''}</div>
     </div>`;
   }).join('');
   el.querySelectorAll('.item[data-id]').forEach((d) => {
-    d.onclick = async () => {
-      S.driveOn = false;
-      S.share = S.shares.find((x) => x.id === d.dataset.id);
-      S.recycleOn = false; S.recycle = [];
-      S.project = null; S.category = ''; S.scanPath = ''; S.catPath = ''; S.selected.clear();
-      setView('files');
-      renderShares();
-      await loadShareContent();
-    };
+    d.onclick = () => browseShare(d.dataset.id);
+    d.oncontextmenu = (e) => openScanShareMenu(S.shares.find((x) => x.id === d.dataset.id), e);
   });
   el.querySelectorAll('[data-place]').forEach((b) => {
     b.onclick = async (e) => {
@@ -994,12 +1579,34 @@ function renderShares() {
   if ($('btnRecycle')) $('btnRecycle').classList.toggle('on', !!S.recycleOn);
 }
 
+async function browseShare(id, syncedFolders = false) {
+  const share = S.shares.find((x) => x.id === id);
+  if (!share || (syncedFolders && !canScanSync(share))) return;
+  S.scanSyncView = syncedFolders ? { shareId: id, key: scanSyncContextKey(), query: '' } : null;
+  if (syncedFolders && !S.driveOn && !S.recycleOn && S.share?.id === id) {
+    renderProjects();
+    return;
+  }
+  if (syncedFolders) {
+    S.fileQ = '';
+    $('fileQ').value = '';
+  }
+  S.driveOn = false;
+  S.share = share;
+  S.recycleOn = false; S.recycle = [];
+  S.project = null; S.category = ''; S.scanPath = ''; S.catPath = ''; S.selected.clear();
+  setView('files');
+  renderShares();
+  await loadShareContent();
+}
+
 function bindDriveEntry() {
   const btn = $('driveEntry');
   if (!btn || btn._bound) return;
   btn._bound = true;
   btn.onclick = async () => {
     if (S.driveServerOn === false) return;
+    S.scanSyncView = null;
     S.driveOn = true;
     S.drivePath = '';
     S.share = null;
@@ -1163,6 +1770,7 @@ function driveSearchEntries(files, prefix, q) {
 }
 
 function renderDriveFiles() {
+  stopScanFilePresence?.();
   setDriveChrome(true);
   if ($('catTabs')) { $('catTabs').hidden = true; $('catTabs').innerHTML = ''; }
   const can = !!(S.account && S.account.loggedIn);
@@ -1271,10 +1879,15 @@ async function openDriveFile(path) {
 
 async function loadProjects() {
   if (!S.share) { S.projects = []; renderProjects(); return renderFiles(); }
-  const list = await quiet(api().Projects, S.share.id);
+  const share = S.share;
+  const search = findState;
+  const storage = cloudContextKey();
+  const list = await quiet(api().Projects, share.id);
+  if (storage !== cloudContextKey() || S.share?.id !== share.id) return;
   S.projects = list || [];
   if (S.project) S.project = S.projects.find((x) => x.id === S.project.id) || null;
   renderProjects();
+  rememberFindProjects(search, share.id, list);
   loadCloudRetain();
   await loadFiles();
 }
@@ -1363,6 +1976,7 @@ function hideViewMenu() {
 function hideMenus() {
   hideProjMenu();
   hideFileMenu();
+  $('scanFolderMenu').hidden = true;
   hideViewMenu();
   hideUploadMenu();
   hideConnMenu();
@@ -1371,8 +1985,8 @@ function hideMenus() {
 
 function placeMenu(menu, e) {
   menu.hidden = false;
-  const x = Math.min(e.clientX, window.innerWidth - 180);
-  const y = Math.min(e.clientY, window.innerHeight - 80);
+  const x = Math.max(0, Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 4));
+  const y = Math.max(0, Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 4));
   menu.style.left = x + 'px';
   menu.style.top = y + 'px';
 }
@@ -1432,31 +2046,84 @@ function catCrumbHTML() {
 async function loadScan() {
   if (!isScanShare(S.share)) { S.projects = []; S.files = []; renderProjects(); return renderFiles(); }
   const seq = ++fileLoadSeq;
+  const shareID = S.share.id;
+  const rel = S.scanPath || '';
   const q = S.fileQ || '';
-  const layer = await quiet(api().ScanList, S.share.id, S.scanPath || '', '');
-  if (seq !== fileLoadSeq) return;
-  const ents = layer || [];
-    S.projects = ents.filter((e) => e.isDir).map((e) => ({
+  const current = () => seq === fileLoadSeq && S.share?.id === shareID &&
+    (S.scanPath || '') === rel && !S.driveOn && !S.recycleOn &&
+    (!S.state || S.state.status === 'ok' || usingScanCloud());
+  S.projects = [];
+  S.files = [];
+  S.scanListNotice = '正在读取文件夹…';
+  S.scanFilesNotice = '';
+  renderProjects();
+  renderFiles();
+  let entries;
+  try {
+    entries = await (usingScanCloud() ? api().ScanCloudBrowse : api().ScanList)(shareID, rel, '');
+  } catch (e) {
+    if (!current()) return;
+    const message = String(e?.message || e);
+    S.scanListNotice = '读取目录失败：' + message;
+    renderProjects();
+    renderFiles();
+    if (/连不上储存端|储存端响应超时|储存端已下线/.test(message)) {
+      viewNeedsRefresh = true;
+      return false;
+    }
+    return true;
+  }
+  if (!current()) return;
+  const ents = entries || [];
+  rememberFindVisible({ kind: 'scan', shareId: shareID, shareName: S.share.name }, rel, ents);
+  S.projects = ents.filter((e) => e.isDir).map((e) => ({
     id: e.id, name: e.name, scan: true, createdBy: '', createdAt: e.modTime || '', categories: [],
-    fileCount: e.fileCount || 0,
+    fileCount: e.fileCount || null,
   }));
-  if (q) {
-    const hits = await quiet(api().ScanList, S.share.id, S.scanPath || '', q);
-    if (seq !== fileLoadSeq) return;
-    S.files = (hits || []).map((e) => ({
-      id: e.id, name: e.name, size: e.size, modTime: e.modTime, versions: 0,
-      isDir: !!e.isDir, relPath: e.relPath || '', fileCount: e.fileCount || 0,
-    }));
-  } else {
+  S.scanListNotice = '';
+  if (!q) {
     S.files = ents.filter((e) => !e.isDir).map((e) => ({
       id: e.id, name: e.name, size: e.size, modTime: e.modTime, versions: 0,
     }));
   }
+  S.scanFilesNotice = q ? '正在搜索下级文件夹…' : '';
   renderProjects();
   renderFiles();
-  const crumb = S.scanPath ? `${S.share.name} / ${S.scanPath}` : S.share.name;
-  if (typeof api().SetScanLocation === 'function') {
-    api().SetScanLocation(S.share.id, S.scanPath || '', crumb, !!(S.share && S.share.canUpload));
+  const crumb = rel ? `${S.share.name} / ${rel}` : S.share.name;
+  if (!usingScanCloud() && typeof api().SetScanLocation === 'function') {
+    api().SetScanLocation(shareID, rel, crumb, !!S.share.canUpload);
+  }
+  if (q) {
+    const hits = usingScanCloud()
+      ? await quiet(api().ScanCloudBrowse, S.share.id, S.scanPath || '', q)
+      : await quiet(api().ScanList, S.share.id, S.scanPath || '', q);
+    if (!current() || (S.fileQ || '') !== q) return;
+    S.files = (hits || []).map((e) => ({
+      id: e.id, name: e.name, size: e.size, modTime: e.modTime, versions: 0,
+      isDir: !!e.isDir, relPath: e.relPath || '', fileCount: e.fileCount || null,
+    }));
+    S.scanFilesNotice = hits ? '' : '搜索失败，请刷新后重试。';
+    renderFiles();
+  }
+}
+
+async function loadScanFolderCount(folder, button) {
+  const shareID = S.share.id;
+  const rel = joinScanPath(S.scanPath, folder.name);
+  const current = () => S.share?.id === shareID && !S.driveOn && !S.recycleOn && S.projects.includes(folder);
+  folder.countPending = true;
+  button.disabled = true;
+  button.textContent = '统计中…';
+  try {
+    const count = await api().ScanFolderCount(shareID, rel);
+    if (!current()) return;
+    if (!Number.isSafeInteger(count) || count < 0) throw new Error('无法获取文件数');
+    folder.fileCount = count;
+  } catch (e) {
+    if (current()) toast(String(e?.message || e), true);
+  } finally {
+    folder.countPending = false;
+    if (current()) renderProjects();
   }
 }
 
@@ -1512,9 +2179,11 @@ async function purgeRecycleIds(ids) {
 }
 
 function renderRecycle() {
+  stopScanFilePresence?.();
   setDriveChrome(false);
   if ($('btnRecycle')) $('btnRecycle').classList.toggle('on', true);
   if ($('projColTitle')) $('projColTitle').textContent = '回收站';
+  $('btnBackScanBrowse').hidden = true;
   if ($('btnNewProject')) {
     $('btnNewProject').hidden = true;
     $('btnNewProject').disabled = true;
@@ -1606,10 +2275,16 @@ function renderProjects() {
   if (S.recycleOn || S.driveOn) return;
   if ($('fileTypeFilter')) $('fileTypeFilter').hidden = false;
   const scan = isScanShare(S.share);
-  if ($('projColTitle')) $('projColTitle').textContent = scan ? '文件夹' : '项目';
+  const synced = currentScanSyncView();
+  if ($('projColTitle')) $('projColTitle').textContent = synced ? '已同步文件夹' : scan ? '文件夹' : '项目';
+  $('btnBackScanBrowse').hidden = !synced;
+  const search = $('projectQ');
+  const query = synced ? synced.query : S.projectQ;
+  search.placeholder = synced ? '搜索同步文件夹' : '搜索项目名称';
+  if (search.value.trim() !== query) search.value = query;
   if ($('btnNewProject')) $('btnNewProject').hidden = scan;
   if ($('btnMkdir')) {
-    const showMk = scan || !!S.project;
+    const showMk = !synced && (scan || !!S.project);
     $('btnMkdir').hidden = !showMk;
     $('btnMkdir').disabled = !(showMk && S.share && S.share.canUpload);
   }
@@ -1617,13 +2292,16 @@ function renderProjects() {
   fillTypeFilter();
   const el = $('projectList');
   if (!S.share) { el.innerHTML = ''; return; }
+  if (synced) return renderSyncedFolders(synced, el);
   if (isScanShare(S.share)) {
     const folders = visibleProjects();
+    const syncSetting = scanSyncShare(S.share.id);
+    const syncFolders = canScanSync(S.share) ? scanSyncRules(syncSetting) : null;
     let html = '';
     if (S.scanPath) {
       html += `<div class="item" data-up="1"><b>..</b><div class="meta">返回上一级</div></div>`;
     }
-    if (!folders.length && !S.scanPath) {
+    if (!folders.length && !S.scanPath && !S.scanListNotice) {
       html += '<div class="empty">这一层还没有文件夹' +
         (S.share.canUpload ? '<br><span style="font-size:12px">点上方「新建文件夹」</span>' : '') +
         '</div>';
@@ -1643,14 +2321,24 @@ function renderProjects() {
         if (prevGroup !== null) cls += ' g-start';
         prevGroup = null;
       }
+      const count = p.fileCount === null
+        ? `<button type="button" class="link" data-scan-count title="统计此文件夹及其下级的文件" ${p.countPending ? 'disabled' : ''}>${p.countPending ? '统计中…' : '统计文件数'}</button>`
+        : (p.fileCount > 0 ? p.fileCount + ' 个文件' : '空');
+      const rel = joinScanPath(S.scanPath, p.name);
       return `
       <div class="${cls}" data-id="${esc(p.id)}" data-name="${esc(p.name)}">
-        ${label}
-        <div class="meta">${(p.fileCount || 0) > 0 ? (p.fileCount + ' 个文件') : '空'}</div>
+        <div class="scan-folder-label"><span>${label}</span>${scanSyncMark(syncFolders, rel, syncSetting)}</div>
+        <div class="meta">${count}</div>
       </div>`;
     }).join('');
     el.innerHTML = html;
     el.querySelectorAll('.item').forEach((d) => {
+      const countButton = d.querySelector('[data-scan-count]');
+      if (countButton) countButton.onclick = (e) => {
+        e.stopPropagation();
+        const folder = S.projects.find((p) => p.id === d.dataset.id);
+        if (folder && !folder.countPending) loadScanFolderCount(folder, countButton);
+      };
       d.onclick = async () => {
         if (d.dataset.up) S.scanPath = parentScanPath(S.scanPath);
         else S.scanPath = joinScanPath(S.scanPath, d.dataset.name);
@@ -1659,11 +2347,8 @@ function renderProjects() {
       };
       d.oncontextmenu = (e) => {
         e.preventDefault();
-        if (!d.dataset.name || !S.share.canUpload) return;
-        const name = prompt('改文件夹名为：', d.dataset.name);
-        if (!name || name.trim() === d.dataset.name) return;
-        call(api().ScanRename, S.share.id, S.scanPath || '', d.dataset.name, name.trim())
-          .then(() => loadScan());
+        if (!d.dataset.name) return;
+        openScanFolderMenu(d.dataset.name, e);
       };
     });
     return;
@@ -1761,6 +2446,11 @@ async function loadFiles() {
   const list = await quiet(api().Files, S.project.id, S.category || '', S.catPath || '', S.fileQ || '');
   if (seq !== fileLoadSeq) return;
   S.files = list || [];
+  if (list) {
+    rememberFindVisible({ kind: 'project', shareId: S.share.id, shareName: S.share.name,
+      projectId: S.project.id, projectName: S.project.name, type: S.project.type, category: S.category },
+      S.catPath || '', S.files);
+  }
   renderFiles();
   const loc = [S.share.name, S.project.name, S.category, S.catPath].filter(Boolean).join(' / ');
   api().SetLocation(
@@ -1768,7 +2458,102 @@ async function loadFiles() {
     loc, !!(S.share && S.share.canUpload), S.catPath || '');
 }
 
+const scanFilePresenceText = {
+  local: '本机已有', missing: '本机没有', unavailable: '无法确认', unset: '未设置同步位置',
+};
+let stopScanFilePresence;
+
+function scanFilePresenceBadge(f) {
+  const path = scanEntryPath(f);
+  return `<span class="scan-file-presence" data-scan-file-path="${esc(path)}" title="正在检查本机副本">…</span>`;
+}
+
+function watchScanFilePresence(area, shareID, syncing) {
+  const badges = area.querySelectorAll('[data-scan-file-path]');
+  if (!badges.length) return;
+  const content = area.firstElementChild;
+  const context = scanSyncContextKey();
+  const folder = S.scanPath;
+  const visible = new Set();
+  const pending = new Set();
+  let active = true;
+  let checking = false;
+  let scheduled = 0;
+
+  const sameView = () => active && content.isConnected && area.firstElementChild === content &&
+    S.share?.id === shareID && S.scanPath === folder && scanSyncContextKey() === context;
+  const current = () => sameView() && S.view === 'files' && !S.driveOn && !S.recycleOn;
+
+  function schedule() {
+    if (!checking && !scheduled && pending.size && current()) scheduled = setTimeout(check, 0);
+  }
+
+  async function check() {
+    scheduled = 0;
+    if (!current()) return;
+    const batch = Array.from(pending).slice(0, 64);
+    batch.forEach((badge) => pending.delete(badge));
+    if (!batch.length) return;
+    const paths = Array.from(new Set(batch.map((badge) => badge.dataset.scanFilePath)));
+    checking = true;
+    const statuses = await quiet(api().ScanSyncFileStatus, shareID, paths);
+    checking = false;
+    if (!current()) return;
+    for (const badge of batch) {
+      const status = statuses?.[badge.dataset.scanFilePath];
+      const known = Object.hasOwn(scanFilePresenceText, status) ? status : 'unavailable';
+      badge.dataset.presence = known;
+      badge.textContent = scanFilePresenceText[known];
+      badge.removeAttribute('title');
+    }
+    schedule();
+  }
+
+  function refresh() {
+    if (!current()) return;
+    visible.forEach((badge) => pending.add(badge));
+    schedule();
+  }
+
+  const observer = new IntersectionObserver((entries) => {
+    if (!sameView()) return;
+    for (const { target, isIntersecting } of entries) {
+      if (isIntersecting) {
+        visible.add(target);
+        pending.add(target);
+      } else {
+        visible.delete(target);
+        pending.delete(target);
+      }
+    }
+    schedule();
+  }, { root: area });
+
+  const poll = syncing ? setInterval(() => {
+    if (!sameView()) dispose();
+    else refresh();
+  }, 2500) : 0;
+  function dispose() {
+    active = false;
+    observer.disconnect();
+    clearTimeout(scheduled);
+    clearInterval(poll);
+    window.removeEventListener('focus', refresh);
+    if (stopScanFilePresence === dispose) stopScanFilePresence = null;
+  }
+  stopScanFilePresence = dispose;
+  window.addEventListener('focus', refresh);
+  badges.forEach((badge) => observer.observe(badge));
+}
+
+function syncScanFileSelection(canDown, canDel) {
+  const hasSel = S.selected.size > 0;
+  $('btnDownload').disabled = !(canDown && hasSel);
+  $('btnDelete').disabled = !(canDel && hasSel);
+}
+
 function renderFiles() {
+  stopScanFilePresence?.();
   refreshTaskBar();
   if (S.driveOn) return renderDriveFiles();
   setDriveChrome(false);
@@ -1780,18 +2565,26 @@ function renderFiles() {
   const canDown = !!(S.share && S.share.canDownload);
 
   if (isScanShare(S.share)) {
+    const syncSetting = scanSyncShare(S.share.id);
+    const syncFolders = canScanSync(S.share) ? scanSyncRules(syncSetting) : null;
+    const showPresence = !!syncFolders && typeof api().ScanSyncFileStatus === 'function' &&
+      typeof window.IntersectionObserver === 'function';
     if ($('catTabs')) { $('catTabs').hidden = true; $('catTabs').innerHTML = ''; }
     $('crumb').innerHTML = S.scanPath
       ? `<b>${esc(S.share.name)}</b> / ${esc(S.scanPath)}`
       : `<b>${esc(S.share.name)}</b>`;
-    const hasSel = S.selected.size > 0;
     setUploadDisabled(!canUp);
-    $('btnDownload').disabled = !(canDown && hasSel);
+    syncScanFileSelection(canDown, canDel);
     $('btnZip').disabled = !canDown;
-    $('btnDelete').disabled = !(canDel && hasSel);
     if ($('btnMove')) $('btnMove').hidden = true;
     syncFileTypeFilter();
     const area = $('fileArea');
+    const notice = S.scanListNotice || S.scanFilesNotice;
+    if (notice) {
+      area.innerHTML = `<div class="empty" role="status">${esc(notice)}</div>`;
+      syncFilePanes();
+      return;
+    }
     if (!S.files.length && !S.fileQ && !S.fileKind) {
       area.innerHTML = `<div class="empty"><b>这一层还没有文件</b>` +
         (canUp ? '点「上传文件」，或把文件拖到这里。同名时会提示改名或替换。' : '你对这个共享只有下载权限。') +
@@ -1811,6 +2604,7 @@ function renderFiles() {
         <thead><tr>
           <th style="width:34px"><input type="checkbox" id="chkAll" ${allVisibleSelected(files) ? 'checked' : ''} /></th>
           <th>文件名</th>
+          ${showPresence ? '<th class="scan-file-presence-col">同步状态</th>' : ''}
           <th style="width:100px">大小</th>
           <th style="width:150px">修改时间</th>
           <th style="width:80px"></th>
@@ -1818,23 +2612,29 @@ function renderFiles() {
         <tbody>${files.map((f) => `
           <tr data-id="${esc(f.id)}" data-dir="${f.isDir ? '1' : ''}" class="${S.selected.has(f.id) ? 'sel' : ''}">
             <td><input type="checkbox" ${S.selected.has(f.id) ? 'checked' : ''} /></td>
-            <td>${fileNameCell(f.name, !!f.isDir, f.relPath, f.fileCount)}</td>
+            <td>${fileNameCell(f.name, !!f.isDir, f.relPath, f.fileCount, f.isDir ? scanSyncMark(syncFolders, scanEntryPath(f), syncSetting) : '')}</td>
+            ${showPresence ? `<td>${f.isDir ? '—' : scanFilePresenceBadge(f)}</td>` : ''}
             <td class="num">${f.isDir ? '文件夹' : fmtSize(f.size)}</td>
             <td>${esc(f.modTime)}</td>
             <td>${canUp && !f.isDir ? `<button class="link" data-ren="${esc(f.id)}">改名</button>` : ''}</td>
           </tr>`).join('')}
         </tbody></table>`;
     } else {
-      area.innerHTML = fileViewWrap(files.map((f) => fileCardHTML(f, f.id)).join(''));
+      area.innerHTML = fileViewWrap(files.map((f) => {
+        const badge = f.isDir ? scanSyncMark(syncFolders, scanEntryPath(f), syncSetting) : (showPresence ? scanFilePresenceBadge(f) : '');
+        return fileCardHTML(f, f.id, badge);
+      }).join(''));
     }
+    if (showPresence) watchScanFilePresence(area, S.share.id, syncSetting?.running);
     bindListedFiles(area, files, {
       canDown,
-    onEnter: async (f) => {
-      enterScanDir(f);
-      S.selected.clear();
-      await loadScan();
-    },
-    onOpenFile: (f) => openListedFile(f),
+      onEnter: async (f) => {
+        enterScanDir(f);
+        S.selected.clear();
+        await loadScan();
+      },
+      onOpenFile: (f) => openListedScanFile(f),
+      onFileSelectionChanged: () => syncScanFileSelection(canDown, canDel),
     });
     area.querySelectorAll('[data-ren]').forEach((b) => {
       b.onclick = (e) => {
@@ -1954,9 +2754,9 @@ function itemSelId(f) {
   return f && (f.id || f.path);
 }
 
-function toggleSel(id) {
+function toggleSel(id, onChanged = renderFiles) {
   if (S.selected.has(id)) S.selected.delete(id); else S.selected.add(id);
-  renderFiles();
+  onChanged();
 }
 
 function selectedFiles() {
@@ -2003,15 +2803,24 @@ function bindListedFiles(area, files, opts) {
     const f = files.find((x) => itemSelId(x) === id);
     let skipClick = false;
     const chk = el.querySelector('input[type="checkbox"]');
+    // Keep the scan file row in place between the two clicks of a double-click.
+    const onSelectionChanged = f && !f.isDir && opts.onFileSelectionChanged ? () => {
+      const selected = S.selected.has(id);
+      el.classList.toggle('sel', selected);
+      if (chk) chk.checked = selected;
+      opts.onFileSelectionChanged();
+      bindChkAll(files);
+      syncFilePanes();
+    } : undefined;
     if (chk) {
-      chk.onclick = (e) => { e.stopPropagation(); toggleSel(id); };
+      chk.onclick = (e) => { e.stopPropagation(); toggleSel(id, onSelectionChanged); };
     }
     el.onclick = () => {
       if (skipClick) { skipClick = false; return; }
-      toggleSel(id);
+      toggleSel(id, onSelectionChanged);
     };
     el.ondblclick = async (e) => {
-      if (!f) return;
+      if (!f || (onSelectionChanged && e.target.closest('input, button'))) return;
       e.preventDefault();
       if (f.isDir && opts.onEnter) {
         await opts.onEnter(f);
@@ -2042,7 +2851,50 @@ function bindListedFiles(area, files, opts) {
   syncFilePanes();
 }
 
-function applyFileMenuKind(kind, f) {
+let scanFileMenuRequest = 0;
+
+function applyScanFileOpenMenu(menu, f, event) {
+  const request = ++scanFileMenuRequest;
+  const open = menu.querySelector('[data-act="open-local-file"]');
+  const reveal = menu.querySelector('[data-act="reveal-local-file"]');
+  open.hidden = true;
+  reveal.hidden = true;
+  const target = localScanFileTarget(f);
+  if (!target) return;
+  const canOpen = typeof api().OpenScanSyncFile === 'function';
+  const canReveal = typeof api().RevealScanSyncFile === 'function';
+  if (!canOpen && !canReveal) return;
+
+  open.onclick = async () => {
+    if (open.hidden || !target.current()) return;
+    hideFileMenu();
+    try {
+      if (!(await call(api().OpenScanSyncFile, target.shareId, target.path))) toast('本机副本已不存在或无法访问', true);
+    } catch (e) { /* call 已显示错误 */ }
+  };
+  reveal.onclick = () => {
+    if (reveal.hidden || !target.current()) return;
+    hideFileMenu();
+    call(api().RevealScanSyncFile, target.shareId, target.path).catch(() => {});
+  };
+  const show = () => {
+    open.hidden = !canOpen;
+    reveal.hidden = !canReveal;
+  };
+  const badge = event?.currentTarget?.querySelector('[data-scan-file-path]');
+  if (badge?.dataset.scanFilePath === target.path && badge.dataset.presence === 'local') {
+    show();
+    return;
+  }
+  if (typeof api().ScanSyncFileStatus !== 'function') return;
+  quiet(api().ScanSyncFileStatus, target.shareId, [target.path]).then((status) => {
+    if (status?.[target.path] !== 'local' || request !== scanFileMenuRequest || menu.hidden || !target.current()) return;
+    show();
+    placeMenu(menu, event);
+  });
+}
+
+function applyFileMenuKind(kind, f, event) {
   const menu = $('fileMenu');
   if (!menu) return;
   const canUp = !!(S.share && S.share.canUpload) || !!(S.driveOn && S.account && S.account.loggedIn);
@@ -2061,6 +2913,10 @@ function applyFileMenuKind(kind, f) {
   show('mkdir', kind === 'blank');
   show('refresh', kind === 'blank');
   show('zip', kind === 'blank' || kind === 'dir');
+  const scanItem = f && !S.driveOn && !S.recycleOn && canScanSync(S.share) &&
+    (kind === 'dir' || (kind === 'file' && typeof api().SetScanFileSync === 'function'));
+  applyScanSyncMenu(menu, scanItem ? scanEntryPath(f) : null, kind === 'file' ? 'files' : 'folders');
+  applyScanFileOpenMenu(menu, f, event);
   show('preview', kind === 'file');
   show('rename', kind === 'file' || kind === 'dir');
   show('download', kind === 'file');
@@ -2080,6 +2936,7 @@ function openBlankMenu(e) {
   if (S.recycleOn) return;
   hideProjMenu();
   hideViewMenu();
+  $('scanFolderMenu').hidden = true;
   S.menuFile = null;
   S.menuKind = 'blank';
   applyFileMenuKind('blank', null);
@@ -2089,9 +2946,10 @@ function openBlankMenu(e) {
 function openItemMenu(f, e) {
   hideProjMenu();
   hideViewMenu();
+  $('scanFolderMenu').hidden = true;
   S.menuFile = f;
   S.menuKind = f.isDir ? 'dir' : 'file';
-  applyFileMenuKind(S.menuKind, f);
+  applyFileMenuKind(S.menuKind, f, e);
   placeMenu($('fileMenu'), e);
 }
 
@@ -2192,6 +3050,7 @@ if ($('btnRecycle')) {
       toast('请先连接储存端', true);
       return;
     }
+    S.scanSyncView = null;
     S.recycleOn = true;
     S.driveOn = false;
     S.selected.clear();
@@ -2287,7 +3146,7 @@ $('btnDownload').onclick = async () => {
   }
   const sel = selectedMoveFiles();
   if (!sel.length) return toast('请先选中文件', true);
-  const n = await call(api().DownloadFiles, sel.map((f) => f.id), sel.map((f) => f.name));
+  const n = await call((sel.every(f=>String(f.id).startsWith('scan-cloud:')) ? api().DownloadScanCloudFiles : api().DownloadFiles), sel.map((f) => f.id), sel.map((f) => f.name));
   if (n > 0) { toast(`已加入 ${n} 个文件到下载队列`); openTray(); }
 };
 
@@ -2317,7 +3176,7 @@ async function startScanZip(rel, label, fileIDs) {
     toast('没有该共享的下载权限', true);
     return;
   }
-  await call(api().DownloadScanZip, S.share.id, rel || '', zipSaveLabel(label), fileIDs || []);
+  await call(usingScanCloud() ? api().DownloadScanCloudZip : api().DownloadScanZip, S.share.id, rel || '', zipSaveLabel(label), fileIDs || []);
   toast('已加入打包下载队列');
   openTray();
 }
@@ -2367,7 +3226,13 @@ async function zipByScope(only) {
 $('btnZip').onclick = () => zipByScope();
 
 $('projectQ').oninput = () => {
-  S.projectQ = $('projectQ').value.trim();
+  const view = currentScanSyncView();
+  if (view) view.query = $('projectQ').value.trim();
+  else S.projectQ = $('projectQ').value.trim();
+  renderProjects();
+};
+$('btnBackScanBrowse').onclick = () => {
+  S.scanSyncView = null;
   renderProjects();
 };
 if ($('projTypeFilter')) {
@@ -2405,6 +3270,7 @@ if ($('btnView')) {
     e.stopPropagation();
     hideFileMenu();
     hideProjMenu();
+    $('scanFolderMenu').hidden = true;
     const m = $('viewMenu');
     if (!m) return;
     if (!m.hidden) { m.hidden = true; return; }
@@ -2564,6 +3430,7 @@ $('projMenu').querySelector('[data-act="delete"]').onclick = async () => {
   await loadProjects();
 };
 $('fileMenu').onclick = (e) => e.stopPropagation();
+$('scanFolderMenu').onclick = (e) => e.stopPropagation();
 $('fileMenu').querySelector('[data-act="open"]').onclick = async () => {
   const f = S.menuFile;
   const enter = S.enterDir;
@@ -2588,9 +3455,10 @@ $('fileMenu').querySelector('[data-act="download"]').onclick = () => { const f =
 $('fileMenu').querySelector('[data-act="delete"]').onclick = () => { const f = S.menuFile; hideFileMenu(); deleteItem(f); };
 document.addEventListener('click', hideMenus);
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || $('userManualDialog')?.open) return;
   if ($('findMenu') && !$('findMenu').hidden) { hideFindMenu(); return; }
   if ($('connMenu') && !$('connMenu').hidden) { hideConnMenu(); return; }
+  if (!$('scanFolderMenu').hidden) { $('scanFolderMenu').hidden = true; return; }
   if (document.querySelector('.overlay:not([hidden])')) return;
   if (S.view === 'settings' || S.view === 'tasks') setView('files');
 });
@@ -2599,7 +3467,15 @@ if ($('connOthers')) $('connOthers').onclick = toggleConnMenu;
 if ($('connMenu')) $('connMenu').onclick = (e) => e.stopPropagation();
 if ($('findBox')) $('findBox').onclick = (e) => e.stopPropagation();
 if ($('findQ')) {
-  $('findQ').addEventListener('input', () => { findIdx = 0; renderFind(); });
+  const showFind = () => {
+    findOpen = true;
+    findIdx = 0;
+    loadFindProjects();
+    scheduleFindQuery(true);
+    renderFind();
+  };
+  $('findQ').addEventListener('input', (event) => { if (!event.isComposing) showFind(); });
+  $('findQ').addEventListener('focus', showFind);
   $('findQ').addEventListener('keydown', (e) => {
     const menu = $('findMenu');
     const open = menu && !menu.hidden;
@@ -2639,12 +3515,22 @@ async function openListedFile(f) {
   return previewItem(f);
 }
 
+async function openListedScanFile(f) {
+  const target = localScanFileTarget(f);
+  if (!target || typeof api().OpenScanSyncFile !== 'function') return openListedFile(f);
+  try {
+    if (await call(api().OpenScanSyncFile, target.shareId, target.path)) return;
+  } catch (e) { return; /* call 已显示错误 */ }
+  if (target.current()) return openListedFile(f);
+}
+
 function videoPosStore() {
   try { return JSON.parse(localStorage.getItem('xt.videoPos') || '{}'); } catch (e) { return {}; }
 }
 
 function videoPosKey(f) {
-  return String((f && (f.id || f.path)) || '') + ':' + String((f && f.size) || 0);
+  const prefix = storageFrame ? storageTabs.id + ':' : '';
+  return prefix + String((f && (f.id || f.path)) || '') + ':' + String((f && f.size) || 0);
 }
 
 function fmtClock(sec) {
@@ -2771,7 +3657,7 @@ async function downloadItem(f) {
     if (n > 0) toast(`已下载 ${n} 个文件`);
     return;
   }
-  const n = await call(api().DownloadFiles, [f.id], [f.name]);
+  const n = await call((String(f.id).startsWith('scan-cloud:') ? api().DownloadScanCloudFiles : api().DownloadFiles), [f.id], [f.name]);
   if (n > 0) { toast(`已加入 ${n} 个文件到下载队列`); openTray(); }
 }
 
@@ -3249,12 +4135,13 @@ function renderPlaceShareList(r) {
   });
 }
 
-async function syncPlaces() {
+async function syncPlaces(current = () => true, silent = false) {
   if (typeof api().SyncPlaces !== 'function') return;
   const r = await quiet(api().SyncPlaces);
-  if (!r) return;
+  if (!current() || !r) return;
   applyPlaceStatus(r);
   if (r.live && r.count > 0 && !placesTold) {
+    if (silent) { placesTold = true; return; }
     placesTold = true;
     toast(r.message || '已添加到此电脑的网络位置');
     if (r.warning) toast(r.warning, true);
@@ -3263,7 +4150,7 @@ async function syncPlaces() {
 
 function parkPlaces() {
   placesTold = false;
-  if (!S.account.loggedIn && typeof api().ClearPlaces === 'function') {
+  if (!storageFrame && !S.account.loggedIn && typeof api().ClearPlaces === 'function') {
     api().ClearPlaces().catch(() => {});
     return;
   }
@@ -3279,7 +4166,7 @@ function applyPlaceHint(r) {
     el.textContent = '请先登录后再添加网络位置。';
     return;
   }
-  let t = r.message || '勾选后会在「此电脑 → 网络位置」出现 XT-共享名。关掉软件后入口还在，点开会提示先打开用户端。超过 4 GB 的文件 Windows 网络位置拷不进去，请用用户端的「上传文件」或拖进用户端窗口。';
+  let t = r.message || '勾选后会在「此电脑 → 网络位置」出现带储存端名称的共享入口。关掉软件后入口还在，点开会提示先打开用户端。超过 4 GB 的文件 Windows 网络位置拷不进去，请用用户端的「上传文件」或拖进用户端窗口。';
   if (r.count === 0 && !r.message) t = '还没有勾选共享。在左侧点「此电脑」，或在上面勾选。';
   if (r.warning) t += ' ' + r.warning;
   el.textContent = t;
@@ -3320,11 +4207,6 @@ async function refreshZT() {
   if ($('ztNwidRow')) $('ztNwidRow').hidden = ready;
   if ($('btnZTInstall')) $('btnZTInstall').hidden = phase !== 'missing';
   if ($('btnZTJoin')) $('btnZTJoin').hidden = phase !== 'need-join';
-  if ($('myAddrs')) {
-    $('myAddrs').textContent = (st.ips && st.ips.length)
-      ? '本机 ZeroTier 地址：' + st.ips.join('、')
-      : '';
-  }
   if (ready && S.view === 'settings' && S.setTab === 'conn' && !S.connLooked) {
     discoverServers();
   }
@@ -3341,8 +4223,8 @@ function ztAuthText(addr) {
 }
 
 async function copyText(text) {
-  if (window.runtime && typeof window.runtime.ClipboardSetText === 'function') {
-    try { if (await window.runtime.ClipboardSetText(text)) return true; } catch (e) { /* 换下一种 */ }
+  if (typeof ev()?.ClipboardSetText === 'function') {
+    try { if (await ev().ClipboardSetText(text)) return true; } catch (e) { /* 换下一种 */ }
   }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* 换下一种 */ }
@@ -3430,7 +4312,7 @@ async function fillWindowPrefs() {
 
 function showSettingsTab(name) {
   S.setTab = name || S.setTab || 'window';
-  const panes = { conn: 'set-conn', window: 'set-window', drive: 'set-drive', places: 'set-places', members: 'set-members' };
+  const panes = { conn: 'set-conn', window: 'set-window', drive: 'set-drive', places: 'set-places', scanSync: 'set-scan-sync', members: 'set-members' };
   if (S.setTab === 'members') loadMembers();
   Object.keys(panes).forEach((k) => {
     const el = $(panes[k]);
@@ -3440,6 +4322,10 @@ function showSettingsTab(name) {
     $('setTabs').querySelectorAll('[data-set]').forEach((b) => {
       b.classList.toggle('on', b.dataset.set === S.setTab);
     });
+  }
+  if (S.setTab === 'scanSync') {
+    renderScanSyncSettings();
+    refreshScanSyncSettings();
   }
   if (S.setTab === 'conn') {
     if (S.state) {
@@ -4111,6 +4997,12 @@ async function openSettings(tab) {
   await runPlaceDoctor();
 }
 
+$('btnUserManual').onclick = () => {
+  const dialog = $('userManualDialog');
+  const frame = $('userManualFrame');
+  if (!frame.hasAttribute('src')) frame.src = 'manual/guide.html';
+  dialog.showModal();
+};
 $('btnSettings').onclick = () => openSettings();
 if ($('btnBackFiles')) $('btnBackFiles').onclick = () => setView('files');
 if ($('setTabs')) {
@@ -4118,6 +5010,61 @@ if ($('setTabs')) {
     b.onclick = () => showSettingsTab(b.dataset.set);
   });
 }
+$('scanSyncList').onclick = (e) => {
+  const button = e.target.closest('button[data-action]');
+  if (!button) return;
+  if (button.dataset.action === 'run') {
+    mutateScanSync(async () => {
+      await call(api().RunScanSync);
+      toast('已请求同步');
+    });
+    return;
+  }
+  const id = button.closest('[data-share-id]').dataset.shareId;
+  const setting = scanSyncShare(id);
+  switch (button.dataset.action) {
+    case 'rule-tab': {
+      const kind = button.dataset.ruleKind;
+      scanSyncRuleTabs.set(id, kind);
+      renderScanSyncSettings();
+      scanSyncSettingsCard(id)?.querySelector('[data-action="rule-tab"][aria-pressed="true"]')?.focus();
+      break;
+    }
+    case 'pick':
+      mutateScanSync(async (current) => {
+        const dir = await call(api().PickScanSyncDirectory);
+        if (!dir || !current()) return;
+        await call(api().SetScanSyncTarget, id, dir, !!setting?.keepDeleted);
+        toast(setting?.localRoot && setting.localRoot !== dir ? '已更改同步位置，原位置的文件保留' : '已保存同步位置');
+      });
+      break;
+    case 'open':
+      if (setting?.localRoot) call(api().OpenFolder, setting.localRoot).catch(() => {});
+      break;
+    case 'branch':
+      toggleScanSyncRule(id, button.dataset.path, button.dataset.ruleKind);
+      break;
+  }
+};
+$('scanSyncList').onchange = (e) => {
+  const input = e.target;
+  const card = input.closest('[data-share-id]');
+  if (!card) return;
+  const id = card.dataset.shareId;
+  const setting = scanSyncShare(id);
+  const checked = input.checked;
+  const action = input.dataset.action;
+  if (action === 'keep') {
+    input.checked = !!setting?.keepDeleted;
+    if (setting?.localRoot) mutateScanSync(() => call(api().SetScanSyncTarget, id, setting.localRoot, checked));
+  }
+  if (action === 'root') {
+    input.checked = !!setting?.folders?.[''];
+    if (!checked || confirm('将同步整个共享及其下级文件夹，首次同步可能需要较多时间和磁盘空间。继续吗？')) {
+      toggleScanSyncRule(id, '', 'folders', checked);
+    }
+  }
+};
 if ($('btnPickDrive')) {
   $('btnPickDrive').onclick = async () => {
     if (typeof api().PickDriveFolder !== 'function') return toast('请升级用户端', true);
@@ -4170,6 +5117,29 @@ if ($('btnFixWebClient')) {
   };
 }
 
+function mergeFoundServers(replies) {
+  const previous = new Map();
+  for (const server of S.foundServers) {
+    previous.set(server, { host: server.host, apiPort: server.apiPort });
+    server.responded = false;
+  }
+  for (const reply of replies) {
+    const byId = reply.installId && S.foundServers.find((s) => s.installId === reply.installId);
+    const byAddress = S.foundServers.find((s) => samePeer(s.host, s.apiPort, reply.host, reply.apiPort));
+    const server = byId || byAddress;
+    if (byId && byAddress && byId !== byAddress) S.foundServers.splice(S.foundServers.indexOf(byAddress), 1);
+    if (!server) {
+      S.foundServers.push({ ...reply, responded: true });
+      continue;
+    }
+    const old = previous.get(server);
+    const sameAsPrevious = old && samePeer(old.host, old.apiPort, reply.host, reply.apiPort);
+    if (!server.responded || byAddress === server || sameAsPrevious) {
+      Object.assign(server, reply, { installId: reply.installId || server.installId, responded: true });
+    }
+  }
+}
+
 async function discoverServers() {
   if (connBusy) return false;
   if (!$('btnDiscover') || $('btnDiscover').disabled) return false;
@@ -4177,23 +5147,26 @@ async function discoverServers() {
   connBusy = true;
   S.connLooked = true;
   $('discoverNote').textContent = '正在广播查找…';
-  let list;
+  let replies = [];
+  let error = '';
   try {
-    list = await api().Discover();
+    replies = await api().Discover() || [];
   } catch (e) {
-    $('discoverNote').textContent = '';
-    $('foundList').innerHTML = `<div class="banner err">${esc(e.message || e)}</div>`;
-    connBusy = false;
-    return false;
+    error = e && e.message || String(e || '查找储存端失败');
   }
-  list = list || [];
+  mergeFoundServers(replies);
+  const rows = S.foundServers;
+  const responded = rows.filter((s) => s.responded).length;
   // 还没连过储存端：只找到一台就直接申请使用，多台让用户点选
   const fresh = !(S.state && S.state.configured);
-  $('discoverNote').textContent = `找到 ${list.length} 台` + (fresh && list.length > 1 ? '，点一台申请使用' : '');
-  $('foundList').innerHTML = list.map((s) => `
-    <div class="item" data-host="${esc(s.host)}" data-port="${s.apiPort}">
-      ${esc(s.serverName)}
-      <div class="meta mono">${esc(s.host)}:${s.apiPort} · v${esc(s.version)}</div>
+  const count = error && rows.length === 0 ? '' : `找到 ${rows.length} 台`;
+  const round = responded < rows.length ? `，本次 ${responded} 台响应` : '';
+  $('discoverNote').textContent = count + round + (fresh && rows.length > 1 ? '，点一台申请使用' : '');
+  const banner = error ? `<div class="banner err">${esc(error)}</div>` : '';
+  $('foundList').innerHTML = banner + rows.map((s) => `
+    <div class="item" data-host="${esc(s.host)}" data-port="${esc(s.apiPort)}">
+      ${esc(s.serverName || s.host)}
+      <div class="meta mono">${esc(s.host)}:${esc(s.apiPort)} · v${esc(s.version)} · ${s.responded ? '本次已响应' : '本次未响应'}</div>
     </div>`).join('');
   $('foundList').querySelectorAll('.item').forEach((d) => {
     d.onclick = () => {
@@ -4203,12 +5176,13 @@ async function discoverServers() {
     };
   });
   connBusy = false;
-  if (fresh && list.length === 1) {
-    $('connHost').value = list[0].host;
-    $('connPort').value = list[0].apiPort;
-    await connectTo(list[0].host, list[0].apiPort, list[0].serverName);
+  if (fresh && rows.length === 1 && rows[0].responded) {
+    const server = rows[0];
+    $('connHost').value = server.host;
+    $('connPort').value = server.apiPort;
+    await connectTo(server.host, server.apiPort, server.serverName);
   }
-  return true;
+  return !error;
 }
 
 $('btnDiscover').onclick = async () => {
@@ -4225,7 +5199,7 @@ $('btnDiscover').onclick = async () => {
 function switchConfirm(label) {
   const busy = [...S.jobs.values()].some((j) => j.state === 'running' || j.state === 'waiting');
   if (!busy) return true;
-  const curName = (S.state && S.state.serverName) || S.lastServerName || '当前储存端';
+  const curName = connectionName(S.state) || '当前储存端';
   return confirm('正在传输的任务会先暂停，切回「' + curName + '」后自动继续。切换到「' + label + '」？');
 }
 
@@ -4254,7 +5228,15 @@ async function afterConnect(st, host) {
     setView('files');
     toast('已连接到 ' + (st.serverName || host));
   } else {
-    toast(st.message, st.status !== 'pending');
+    const unreachable = st.status === 'offline' && /^储存端已下线(?:（|$)/.test(st.message || '');
+    if (unreachable) {
+      await refreshCloudAvailability(false);
+      const access = cloudAccessForStorage(st);
+      if (access === 'available') setView('files');
+      else if (access === 'denied') toast(connectionFailureText(st), true);
+    } else {
+      toast(st.message, st.status !== 'pending');
+    }
   }
   await refreshState(true);
   scanPeers();
@@ -4270,7 +5252,14 @@ $('btnDoConnect').onclick = () => {
 
 // ------------------------------------------------------------------ 传输队列
 
-function openTray() { $('tray').classList.remove('collapsed'); $('trayArrow').textContent = '▼'; }
+function openTray() {
+  if (storageFrame) {
+    if (storageTabs.isActive()) storageTabs.openTray();
+    return;
+  }
+  $('tray').classList.remove('collapsed');
+  $('trayArrow').textContent = '▼';
+}
 
 $('trayHead').onclick = (e) => {
   if (e.target.tagName === 'BUTTON') return;
@@ -4318,7 +5307,7 @@ const JOB_STATE = {
 };
 
 async function loadJobs() {
-  const list = await quiet(api().Transfers);
+  const list = await quiet(storageShell && typeof api().ListTransfers === 'function' ? api().ListTransfers : api().Transfers);
   S.jobs.clear();
   (list || []).forEach((j) => S.jobs.set(j.id, j));
   renderJobs();
@@ -4408,6 +5397,7 @@ function fmtMinutes(sec) {
 // 收到直传进度时实时算剩余时间；超过 10 分钟就测一下云端上传速度，
 // 改传云端（从头传）明显更快才问；同意就把这一批一起改传，拒绝后半小时内不再问。
 async function maybeOfferCloud(p) {
+  if (storageFrame && !storageTabs.isActive()) return;
   if (!p || p.kind !== 'upload' || p.cloud || p.state !== 'running') return;
   if (S.slowAsking || Date.now() < S.slowQuietUntil || Date.now() - S.slowCheckedAt < SLOW_CHECK_GAP_MS) return;
   if (typeof api().CloudSpeedTest !== 'function') return;
@@ -4425,6 +5415,10 @@ async function maybeOfferCloud(p) {
   S.slowAsking = true;
   let sp = null;
   try { sp = await api().CloudSpeedTest(); } catch (e) { sp = null; }
+  if (storageFrame && !storageTabs.isActive()) {
+    S.slowAsking = false;
+    return;
+  }
   const bps = sp && sp.bytesPerSec;
   if (!(bps > 0)) {
     S.slowAsking = false;
@@ -4538,10 +5532,11 @@ function renderJobsNow() {
     rows.delete(j.id);
     row.className = 'job ' + (j.state || '');
     const nm = row.querySelector('.nm');
-    const label = (j.kind === 'upload' ? '↑' : '↓') + ' ' + (j.name || '');
+    const server = storageShell && j.serverName ? `[${j.serverName}] ` : '';
+    const label = (j.kind === 'upload' ? '↑' : '↓') + ' ' + server + (j.name || '');
     if (nm.textContent !== label) {
       nm.textContent = label;
-      nm.title = j.name || '';
+      nm.title = server + (j.name || '');
     }
     const pct = Math.max(0, Math.min(100, j.percent || 0));
     row.querySelector('.pb i').style.width = pct + '%';
@@ -4596,6 +5591,8 @@ function bindJobClicks(body) {
 
 async function openUploadDest(j) {
   if (!j) return;
+  if (storageShell) return storageTabs.openJob(j);
+  S.scanSyncView = null;
   setView('files');
   S.recycleOn = false;
   S.selected.clear();
@@ -4682,7 +5679,7 @@ async function doUpdate() {
 }
 
 function winAPI() {
-  return window.runtime || {};
+  return ev() || {};
 }
 
 async function syncWinMax() {
@@ -4773,6 +5770,7 @@ $('btnUpdateLater').onclick = () => {
 
 async function loadAccount() {
   if (typeof api().AccountStatus !== 'function') return;
+  const syncKey = scanSyncContextKey();
   try {
     S.account = await api().AccountStatus();
   } catch (e) {
@@ -4790,8 +5788,10 @@ async function loadAccount() {
     bar.textContent = '注册/登录';
     bar.title = '注册或登录本站账号';
   }
+  if (storageShell) return;
   if ($('btnSettings')) $('btnSettings').hidden = false;
   renderShares();
+  if (syncKey !== scanSyncContextKey()) refreshScanSyncSettings();
 }
 
 const registrationEmail = window.createRegistrationEmail({ api, onError: showAcctErr });
@@ -4894,7 +5894,8 @@ $('acctOk').onclick = async () => {
     $('dlgAcct').hidden = true;
     await loadAccount();
     toast('已登录');
-    await syncPlaces();
+    if (storageShell) storageTabs.accountChanged();
+    else await syncPlaces();
   } catch (e) {
     showAcctErr(String(e && e.message ? e.message : e));
   } finally {
@@ -4917,8 +5918,11 @@ $('acctMeOut').onclick = async () => {
     $('dlgAcctMe').hidden = true;
     await loadAccount();
     toast('已退出登录');
-    parkPlaces();
-    setView('settings', 'window');
+    if (storageShell) storageTabs.accountChanged();
+    else {
+      parkPlaces();
+      setView('settings', 'window');
+    }
   } catch (e) { /* call 已 toast */ }
 };
 
@@ -4935,41 +5939,62 @@ function cloudProject() {
 
 // Refresh independent of online/offline transitions; never paint another storage's response.
 let cloudAvailabilityAt = 0, cloudAvailabilityKey = '', cloudAvailabilityBusy = false, cloudAvailabilitySeq = 0;
-function cloudContextKey() {
-  const st = S.state || {};
-  return JSON.stringify([st.host || '', st.port || 0, st.serverName || '']);
+let cloudAvailabilityRequest = null;
+function cloudContextKey(st = S.state || {}) {
+  return JSON.stringify([st.host || '', st.port || 0, connectionName(st)]);
 }
-async function refreshCloudAvailability(force) {
+function cloudCanUse(v) {
+  return !!v?.available && (v.shares || []).some((share) =>
+    (share.upload && v.canUpload !== false) || (share.download && v.canDownload !== false));
+}
+function cloudAccessForStorage(st) {
+  if (cloudAvailabilityKey !== cloudContextKey(st) || (cloudAvailabilityBusy && !C.view)) return 'checking';
+  if (!C.view || C.view.permissionUnknown) return 'unknown';
+  return cloudCanUse(C.view) ? 'available' : 'denied';
+}
+function refreshCloudAvailability(force) {
   const key = cloudContextKey();
-  if (!force && cloudAvailabilityBusy && key === cloudAvailabilityKey) return C.view;
+  if (cloudAvailabilityBusy && key === cloudAvailabilityKey) return cloudAvailabilityRequest;
   if (key !== cloudAvailabilityKey) {
     C.view = null;
     if ($('cloudEntry')) $('cloudEntry').hidden = true;
-    if ($('offlineCloud')) $('offlineCloud').hidden = true;
   }
   const seq = ++cloudAvailabilitySeq;
   cloudAvailabilityKey = key;
   cloudAvailabilityAt = Date.now();
   cloudAvailabilityBusy = true;
-  try {
+  if (S.state?.configured && S.state.status === 'offline') renderOfflineStorage(S.state);
+  cloudAvailabilityRequest = (async () => {
     const v = await quiet(api().CloudStatus, !!force);
     if (seq !== cloudAvailabilitySeq || key !== cloudContextKey()) return null;
-    if (!v) return null;
     C.view = v;
-    const online = S.state && S.state.status === 'ok';
-    const onlineOK = !!(v.traffic && v.traffic.online_enabled);
-    if ($('cloudEntry')) $('cloudEntry').hidden = !v.available || (online && !onlineOK && S.view !== 'cloud');
-    if ($('offlineCloud')) $('offlineCloud').hidden = !v.available;
+    cloudAvailabilityBusy = false;
+    const online = S.state?.status === 'ok';
+    const onlineOK = !!v?.traffic?.online_enabled;
+    const usable = cloudCanUse(v);
+    if ($('cloudEntry')) $('cloudEntry').hidden = !usable || (online && !onlineOK && S.view !== 'cloud');
+    if (!usable && S.view === 'cloud') {
+      ++C.seq;
+      C.list = null;
+      C.sel.clear();
+      renderCloudHead();
+      renderCloudPickers();
+      renderCloudList();
+    }
+    if (S.state?.configured && S.state.status === 'offline') renderOfflineStorage(S.state);
     return v;
-  } finally {
-    if (seq === cloudAvailabilitySeq) cloudAvailabilityBusy = false;
-  }
+  })();
+  return cloudAvailabilityRequest;
 }
 
 async function openCloud(force) {
-  const v = await refreshCloudAvailability(force);
+  const key = cloudContextKey();
+  const request = refreshCloudAvailability(force);
+  const sequence = cloudAvailabilitySeq;
+  const v = await request;
+  if (sequence !== cloudAvailabilitySeq || S.view !== 'cloud' || key !== cloudContextKey()) return;
   renderCloudHead();
-  if (!v || !v.available) {
+  if (!cloudCanUse(v)) {
     C.list = null;
     renderCloudPickers();
     renderCloudList();
@@ -5021,9 +6046,8 @@ function renderCloudHead() {
       note.textContent = '储存端在线，请直接在「文件」里上传。在线时的云端上传还没开放。';
     }
   } else {
-    note.className = 'cloud-note warn';
-    const seen = v.storageSeenAt ? `（最后在线 ${String(v.storageSeenAt).slice(5, 16)}）` : '';
-    note.textContent = `储存端离线${seen}。传到这里的文件先存在云端，储存端恢复后自动收回，同名的另存不覆盖。离线时能下载的是开了「云端保留」的项目和离线期间新传的文件。`;
+    note.className = 'cloud-note';
+    note.textContent = '可以下载云端保留的文件。上传的文件先保存在云端，之后会自动同步到储存端。';
   }
 }
 
@@ -5052,8 +6076,10 @@ function renderCloudPickers() {
 
 async function loadCloudList() {
   const seq = ++C.seq;
+  const key = cloudContextKey();
+  const current = () => seq === C.seq && key === cloudContextKey() && S.view === 'cloud';
   C.sel.clear();
-  if (!C.shareId || !C.projectId || !C.category) {
+  if (!cloudCanUse(C.view) || !C.shareId || !C.projectId || !C.category) {
     C.list = null;
     renderCloudList();
     return;
@@ -5062,9 +6088,9 @@ async function loadCloudList() {
   try {
     l = await api().CloudList(C.shareId, C.projectId, C.category, C.rel);
   } catch (e) {
-    toast(String(e && e.message ? e.message : e), true);
+    if (current()) toast(String(e && e.message ? e.message : e), true);
   }
-  if (seq !== C.seq) return;
+  if (!current()) return;
   C.list = l;
   renderCloudList();
 }
@@ -5135,7 +6161,7 @@ function renderCloudList() {
 
 function updateCloudSel() {
   const files = (C.list && C.list.files) || [];
-  $('btnCloudDownload').disabled = C.sel.size === 0 || (C.view && C.view.canDownload === false);
+  $('btnCloudDownload').disabled = C.sel.size === 0 || !cloudShare()?.download || C.view?.canDownload === false;
   $('cloudAll').checked = files.length > 0 && files.every((f) => C.sel.has(f.id));
 }
 
@@ -5182,7 +6208,36 @@ if ($('btnCloudDownload')) $('btnCloudDownload').onclick = async () => {
 
 // ------------------------------------------------------------------ 启动
 
+function bindStorageDrop() {
+  const files = $('fileArea');
+  const isExternal = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+  const canDrop = (e) => files.contains(e.target) && storageTabs.isActive() &&
+    getComputedStyle(e.target).getPropertyValue('--wails-drop-target').trim() === 'drop';
+  window.addEventListener('dragover', (e) => {
+    if (!isExternal(e)) return;
+    e.preventDefault();
+    const allowed = canDrop(e);
+    e.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+    files.classList.toggle('wails-drop-target-active', allowed);
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (!files.contains(e.relatedTarget)) files.classList.remove('wails-drop-target-active');
+  });
+  window.addEventListener('drop', (e) => {
+    if (!isExternal(e)) return;
+    e.preventDefault();
+    files.classList.remove('wails-drop-target-active');
+    if (!canDrop(e)) return;
+    if (!storageTabs.resolveDrop([...e.dataTransfer.files])) toast('无法识别拖入的文件，请用「上传文件」。', true);
+  });
+}
+
 window.addEventListener('DOMContentLoaded', () => {
+  storageShell = storageTabs?.start?.({
+    toast, openTray, loadJobs,
+    hasTransfers: (id) => [...S.jobs.values()].some((j) => j.storageTabId === id &&
+      ['running', 'waiting', 'paused'].includes(j.state)),
+  }) === true;
   ev().EventsOn('transfer', (p) => {
     const old = S.jobs.get(p.id);
     if (old) {
@@ -5196,6 +6251,7 @@ window.addEventListener('DOMContentLoaded', () => {
     }
     S.jobs.set(p.id, p);
     renderJobs();
+    if (storageShell) return;
     maybeOfferCloud(p);
     if (p.state === 'done' && p.kind === 'upload') {
       if (S.view === 'cloud') loadCloudListSoon();
@@ -5215,30 +6271,59 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   });
   ev().EventsOn('toast', (d) => { toast(d.msg, d.err); openTray(); });
-  ev().EventsOn('scan:drop', (d) => {
-    uploadScanPaths(d.paths, d.shareId, d.scanPath).catch(() => {});
-  });
-  if (typeof ev().OnFileDrop === 'function') {
-    ev().OnFileDrop((_x, _y, paths) => {
-      if (typeof api().DropUpload !== 'function') return;
-      api().DropUpload(paths || []).catch((e) => toast(String(e && e.message ? e.message : e), true));
-    }, true);
-  }
+  if (storageShell) ev().EventsOn('storage-transfers', loadJobs);
   ev().EventsOn('update:progress', (p) => {
     if (p && p.total > 0) {
       $('btnDoUpdate').textContent = '下载中 ' + Math.floor((p.done / p.total) * 100) + '%';
     }
   });
-
-  refreshState();
   loadJobs();
   loadAccount();
   setInterval(loadAccount, 60000);
+  if (!storageFrame) {
+    setTimeout(() => { checkUpdate(true).catch(() => {}); }, 3000);
+    setInterval(() => { checkUpdate(true).catch(() => {}); }, 60000);
+  }
+  if (storageShell) {
+    if (typeof api().Version === 'function') {
+      quiet(api().Version).then((version) => { if (version) $('titleVer').textContent = verLabel(version); });
+    }
+    return;
+  }
+  ev().EventsOn('scan:drop', (d) => {
+    uploadScanPaths(d.paths, d.shareId, d.scanPath).catch(() => {});
+  });
+  ev().EventsOn('scan-sync:changed', refreshScanSyncSettings);
+  const onDrop = (paths) => {
+    if (typeof api().DropUpload !== 'function') return;
+    api().DropUpload(paths || []).catch((e) => toast(String(e && e.message ? e.message : e), true));
+  };
+  if (storageFrame) {
+    ev().EventsOn('storage:drop', onDrop);
+    ev().EventsOn('storage:job-location', openUploadDest);
+    ev().EventsOn('storage:account-changed', async () => {
+      S.me = null;
+      clearMembersPage();
+      applyFindBox(null);
+      ++cloudAvailabilitySeq;
+      ++C.seq;
+      cloudAvailabilityBusy = false;
+      cloudAvailabilityKey = '';
+      C.view = C.list = null;
+      C.sel.clear();
+      if ($('cloudEntry')) $('cloudEntry').hidden = true;
+      if (S.state?.configured && S.state.status === 'offline') renderOfflineStorage(S.state);
+      await loadAccount();
+      await refreshState(true);
+    });
+    bindStorageDrop();
+    storageTabs.ready();
+  } else if (typeof ev().OnFileDrop === 'function') {
+    ev().OnFileDrop((_x, _y, paths) => onDrop(paths), true);
+  }
+
+  refreshState();
   setInterval(() => { refreshMyRole().then(() => refreshTaskEntry()); }, 60000);
   // 等批准、探下线都靠轮询；状态没变时 refreshState 不会改网络位置
   setInterval(() => { refreshState(); }, 5000);
-
-  // 启动后看一眼有没有新版：有就问一次，没有或查不到就完全不打扰；开着时每分钟再查
-  setTimeout(() => { checkUpdate(true).catch(() => {}); }, 3000);
-  setInterval(() => { checkUpdate(true).catch(() => {}); }, 60000);
 });

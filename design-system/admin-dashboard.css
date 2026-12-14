@@ -67,3 +67,4 @@
   .db-devices { grid-template-columns: minmax(0, 1fr); }
   .db-devices > * + * { border-left: 0; border-top: 1px solid var(--ad-line-soft); }
 }
+.db-layout [hidden] { display: none !important; }

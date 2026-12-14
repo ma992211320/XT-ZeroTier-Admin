@@ -1,6 +1,8 @@
 package srv
 
 import (
+	"compress/gzip"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -38,11 +40,49 @@ func (s *Server) handleScanList(w http.ResponseWriter, r *http.Request, d *store
 		failErr(w, err)
 		return
 	}
-	ents, err := s.st.SearchScan(sh.ID, q.Get("path"), q.Get("q"))
+	var ents []store.ScanEntry
+	metadata := q.Get("metadata") == "1"
+	switch {
+	case metadata && strings.TrimSpace(q.Get("q")) == "" && q.Get("order") != "name":
+		ents, err = s.st.ListScanMetadata(r.Context(), sh.ID, q.Get("path"))
+	case metadata:
+		ents, err = s.st.SearchScanMetadata(r.Context(), sh.ID, q.Get("path"), q.Get("q"))
+	default:
+		ents, err = s.st.SearchScan(sh.ID, q.Get("path"), q.Get("q"))
+	}
 	if err != nil {
 		failErr(w, err)
 		return
 	}
+	out := scanEntriesResponse(ents)
+	if metadata {
+		writeScanList(w, r, len(out), out)
+		return
+	}
+	ok(w, out)
+}
+
+func (s *Server) handleScanSyncList(w http.ResponseWriter, r *http.Request, d *store.Device) {
+	q := r.URL.Query()
+	sh, err := requireScanShare(s, d, q.Get("shareId"), false)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	if !canRead(d, sh.ID) {
+		fail(w, http.StatusForbidden, "没有该共享的下载权限")
+		return
+	}
+	ents, binding, err := s.st.ListScanSyncMetadata(r.Context(), sh.ID, q.Get("path"))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	out := scanEntriesResponse(ents)
+	writeScanList(w, r, len(out), proto.ScanSyncListing{Binding: binding, Entries: out})
+}
+
+func scanEntriesResponse(ents []store.ScanEntry) []proto.ScanEntry {
 	out := make([]proto.ScanEntry, 0, len(ents))
 	for _, e := range ents {
 		out = append(out, proto.ScanEntry{
@@ -50,7 +90,43 @@ func (s *Server) handleScanList(w http.ResponseWriter, r *http.Request, d *store
 			FileCount: e.FileCount,
 		})
 	}
-	ok(w, out)
+	return out
+}
+
+func writeScanList(w http.ResponseWriter, r *http.Request, entryCount int, body any) {
+	w.Header().Add("Vary", "Accept-Encoding")
+	// The Go HTTP client advertises gzip and decompresses the response automatically.
+	if entryCount >= 64 && r.Header.Get("Accept-Encoding") == "gzip" {
+		w.Header().Set("Content-Encoding", "gzip")
+		z := gzip.NewWriter(w)
+		defer z.Close()
+		w = scanResponseWriter{ResponseWriter: w, body: z}
+	}
+	ok(w, body)
+}
+
+type scanResponseWriter struct {
+	http.ResponseWriter
+	body io.Writer
+}
+
+func (w scanResponseWriter) Write(p []byte) (int, error) { return w.body.Write(p) }
+
+func (s *Server) handleScanCount(w http.ResponseWriter, r *http.Request, d *store.Device) {
+	q := r.URL.Query()
+	sh, err := requireScanShare(s, d, q.Get("shareId"), false)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	count, err := s.st.CountScanFolder(r.Context(), sh.ID, q.Get("path"))
+	if err != nil {
+		failErr(w, err)
+		return
+	}
+	ok(w, struct {
+		FileCount int `json:"fileCount"`
+	}{FileCount: count})
 }
 
 func (s *Server) handleScanMkdir(w http.ResponseWriter, r *http.Request, d *store.Device) {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,6 +76,9 @@ func (a *App) DriveSettings() (v DriveSettingsView) {
 
 // PickDriveFolder 选本机同步目录。
 func (a *App) PickDriveFolder() (string, error) {
+	if !a.canSetDriveFolder() {
+		return "", fmt.Errorf("请在已绑定的储存端标签管理网盘同步")
+	}
 	if a.ctx == nil {
 		return "", fmt.Errorf("窗口未就绪")
 	}
@@ -86,10 +88,18 @@ func (a *App) PickDriveFolder() (string, error) {
 	if err != nil || dir == "" {
 		return a.cli.Config().DriveFolder, err
 	}
+	if s := a.scanSync; s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, p := range s.profiles {
+			if scanSyncDirsOverlap(dir, p.Config.LocalDir) {
+				return "", fmt.Errorf("个人网盘与扫描同步需要使用不同的本机目录")
+			}
+		}
+	}
 	cfg := a.cli.Config()
 	old := cfg.DriveFolder
-	cfg.DriveFolder = dir
-	if err := pmclient.SaveConfig(cfg); err != nil {
+	if err := a.cli.UpdateConfig(func(c *pmclient.Config) { c.DriveFolder = dir }); err != nil {
 		return "", err
 	}
 	if a.drive != nil && !sameDriveFolder(old, dir) {
@@ -105,14 +115,17 @@ func sameDriveFolder(a, b string) bool {
 // ClearDriveFolder 清掉本机同步目录并关闭双向同步。
 // 不删除本机文件夹或远端网盘里的文件。
 func (a *App) ClearDriveFolder() error {
+	if !a.canSetDriveFolder() {
+		return fmt.Errorf("请在已绑定的储存端标签管理网盘同步")
+	}
 	a.UnlockDriveAll()
 	if a.drive != nil {
 		a.drive.ResetState()
 	}
-	cfg := a.cli.Config()
-	cfg.DriveFolder = ""
-	cfg.DriveSync = false
-	return pmclient.SaveConfig(cfg)
+	return a.cli.UpdateConfig(func(cfg *pmclient.Config) {
+		cfg.DriveFolder = ""
+		cfg.DriveSync = false
+	})
 }
 
 // ConfirmDriveDeletes 一次性放行本轮被熔断的大批量删除。
@@ -126,6 +139,9 @@ func (a *App) ConfirmDriveDeletes() error {
 
 // SetDriveSync 开关同步。未登录或未选目录时拒绝开启。
 func (a *App) SetDriveSync(on bool) error {
+	if !a.canSetDriveFolder() {
+		return fmt.Errorf("请在已绑定的储存端标签管理网盘同步")
+	}
 	if on {
 		if err := a.errDriveOff(); err != nil {
 			return err
@@ -143,12 +159,24 @@ func (a *App) SetDriveSync(on bool) error {
 	} else {
 		a.UnlockDriveAll()
 	}
-	cfg := a.cli.Config()
-	cfg.DriveSync = on
-	if on {
-		cfg.DriveServer = a.cli.ServerKey() // 同步只绑这一台，切到别的储存端时暂停
+	key := a.cli.ServerKey()
+	return a.cli.UpdateConfig(func(cfg *pmclient.Config) {
+		cfg.DriveSync = on
+		if on {
+			cfg.DriveServer = key
+		}
+	})
+}
+
+func (a *App) canSetDriveFolder() bool {
+	if a.tabManager == nil {
+		return true
 	}
-	return pmclient.SaveConfig(cfg)
+	owner := a.tabManager.app.cli.Config().DriveServer
+	if owner == "" {
+		return a.legacyPlaceOwner()
+	}
+	return owner == a.cli.ServerKey()
 }
 
 // DriveList 远端网盘清单。
@@ -191,11 +219,11 @@ func (a *App) DriveDownloadFiles(paths []string) (int, error) {
 	if err != nil || dir == "" {
 		return 0, err
 	}
-	go func() {
-		for i, p := range paths {
-			_ = a.cli.DownloadDriveFile(context.Background(), p, dir, fmt.Sprintf("drive-dl-%d", i), a.onProgress)
+	for i, path := range paths {
+		if a.q.Add(pmclient.Task{Kind: "drivedl", Name: filepath.Base(path), LocalPath: dir, DrivePath: path}) == "" {
+			return i, pmclient.ErrQueueClosed
 		}
-	}()
+	}
 	return len(paths), nil
 }
 
@@ -222,8 +250,8 @@ func (a *App) DriveUploadFiles(paths []string, prefix string) (int, error) {
 			continue
 		}
 		rel := driveJoinRel(prefix, filepath.Base(p))
-		if err := a.cli.UploadDriveFile(context.Background(), p, rel, "drive-up-"+rel, a.onProgress); err != nil {
-			return n, err
+		if a.q.Add(pmclient.Task{Kind: "driveup", Name: filepath.Base(p), LocalPath: p, DrivePath: rel}) == "" {
+			return n, pmclient.ErrQueueClosed
 		}
 		n++
 	}
@@ -260,8 +288,8 @@ func (a *App) PickDriveUploadDir(prefix string) (int, error) {
 	n := 0
 	for _, f := range files {
 		rel := driveJoinRel(prefix, f.RelDir, filepath.Base(f.Path))
-		if err := a.cli.UploadDriveFile(context.Background(), f.Path, rel, "drive-up-"+rel, a.onProgress); err != nil {
-			return n, err
+		if a.q.Add(pmclient.Task{Kind: "driveup", Name: filepath.Base(f.Path), LocalPath: f.Path, DrivePath: rel}) == "" {
+			return n, pmclient.ErrQueueClosed
 		}
 		n++
 	}
@@ -326,18 +354,18 @@ func (a *App) ensureDriveLocal(rel string) (string, error) {
 		if fi, err := os.Stat(dest); err == nil && !fi.IsDir() {
 			return dest, nil
 		}
-		if err := a.cli.DownloadDriveOverwrite(context.Background(), rel, dest); err != nil {
+		if err := a.cli.DownloadDriveOverwrite(a.workerContext(), rel, dest); err != nil {
 			return "", err
 		}
 		return dest, nil
 	}
 	name := filepath.Base(rel)
-	dir := previewCacheDir()
+	dir := a.previewCacheDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	dest := filepath.Join(dir, name)
-	if err := a.cli.DownloadDriveOverwrite(context.Background(), rel, dest); err != nil {
+	if err := a.cli.DownloadDriveOverwrite(a.workerContext(), rel, dest); err != nil {
 		return "", err
 	}
 	return dest, nil
@@ -356,7 +384,12 @@ func (a *App) trackDriveLock(path string) {
 func (a *App) driveHeartbeatLoop() {
 	t := time.NewTicker(60 * time.Second)
 	defer t.Stop()
-	for range t.C {
+	for {
+		select {
+		case <-a.workerContext().Done():
+			return
+		case <-t.C:
+		}
 		a.lockMu.Lock()
 		paths := make([]string, 0, len(a.locked))
 		for p := range a.locked {

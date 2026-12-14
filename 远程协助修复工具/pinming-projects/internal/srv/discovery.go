@@ -2,8 +2,10 @@ package srv
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 // 只对完全匹配口令的包应答，且应答内容不含任何敏感信息。
 
 // startDiscovery 起 UDP 应答协程。
-func (s *Server) startDiscovery(listenIP string, apiPort, discoveryPort int) error {
+func (s *Server) startDiscovery(apiPort, discoveryPort int) error {
 	// 绑 0.0.0.0 才能收到广播包（绑具体 IP 收不到目标为广播地址的包）
 	addr := &net.UDPAddr{IP: net.IPv4zero, Port: discoveryPort}
 	conn, err := net.ListenUDP("udp4", addr)
@@ -36,6 +38,10 @@ func (s *Server) startDiscovery(listenIP string, apiPort, discoveryPort int) err
 			if strings.TrimSpace(string(buf[:n])) != proto.DiscoverMagic {
 				continue
 			}
+			host := discoveryHost(peer.IP, winsys.ZeroTierAddrs(), winsys.LANAddrs(), s.ListenAddrs())
+			if host == "" {
+				continue
+			}
 			st := s.st.Settings()
 			name := st.ServerName
 			if name == "" {
@@ -45,7 +51,7 @@ func (s *Server) startDiscovery(listenIP string, apiPort, discoveryPort int) err
 			reply, _ := json.Marshal(proto.DiscoverReply{
 				Magic:        proto.DiscoverMagic,
 				ServerName:   name,
-				Host:         s.replyHostFor(peer.IP, listenIP),
+				Host:         host,
 				APIPort:      apiPort,
 				Version:      s.version,
 				APIVersion:   proto.APIVersion,
@@ -61,87 +67,120 @@ func (s *Server) startDiscovery(listenIP string, apiPort, discoveryPort int) err
 	return nil
 }
 
-// replyHostFor 告诉对方该用哪个 IP 连本机。有 ZeroTier 就总报虚拟网地址：
-// 用户端把它存成主地址，带着笔记本离开办公室也连得上；局域网地址另在 LANAddrs 里，
-// 同一台储存端从虚拟网和局域网各收到一次广播也只算一台。
-func (s *Server) replyHostFor(peer net.IP, fallback string) string {
-	zt := winsys.ZeroTierAddrs()
+// discoveryHost 优先返回请求方所在虚拟网内实际在监听的 IP。
+func discoveryHost(peer net.IP, zt, lan []winsys.ZTAddr, listening []string) string {
+	var sameNetwork, firstZT string
+	bestPrefix, peerOnZT := -1, false
 	for _, a := range zt {
-		if sameSubnet(a, peer) {
+		ip := a.IP.String()
+		active := slices.Contains(listening, ip)
+		if active && firstZT == "" {
+			firstZT = ip
+		}
+		_, subnet, err := net.ParseCIDR(a.CIDR)
+		if err != nil || !subnet.Contains(peer) {
+			continue
+		}
+		peerOnZT = true
+		if prefix, _ := subnet.Mask.Size(); active && prefix > bestPrefix {
+			sameNetwork, bestPrefix = ip, prefix
+		}
+	}
+	if peerOnZT {
+		return sameNetwork // 该网段没有有效监听时，不用其他网段地址应答。
+	}
+	if firstZT != "" {
+		return firstZT // 从办公网发现的用户端仍优先记下可跨网使用的地址。
+	}
+	for _, a := range lan {
+		if _, subnet, err := net.ParseCIDR(a.CIDR); err == nil && subnet.Contains(peer) && slices.Contains(listening, a.IP.String()) {
 			return a.IP.String()
 		}
 	}
-	if len(zt) > 0 {
-		return zt[0].IP.String()
+	if peer.IsLoopback() && slices.Contains(listening, "127.0.0.1") {
+		return "127.0.0.1"
 	}
-	for _, a := range winsys.AllIPv4Addrs() {
-		if sameSubnet(a, peer) {
-			return a.IP.String()
-		}
-	}
-	return fallback
-}
-
-func sameSubnet(a winsys.ZTAddr, peer net.IP) bool {
-	_, ipnet, err := net.ParseCIDR(a.CIDR)
-	if err != nil {
-		return false
-	}
-	return ipnet.Contains(peer)
+	return ""
 }
 
 // Discover 用户端侧：广播探测储存端，等待 timeout 收集所有应答。
 // 放在 srv 包是为了和应答逻辑贴在一起，改协议时不会漏改一边。
 func Discover(discoveryPort int, timeout time.Duration) ([]proto.DiscoverReply, error) {
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	// 广播目标维持为 ZeroTier 网段和全局广播；无 ZeroTier 时补用本机 IPv4 网段。
+	addrs := winsys.ZeroTierAddrs()
+	if len(addrs) == 0 {
+		addrs = winsys.AllIPv4Addrs()
+	}
+	targets := []net.UDPAddr{{IP: net.IPv4bcast, Port: discoveryPort}}
+	seen := map[string]bool{net.IPv4bcast.String(): true}
+	for _, a := range addrs {
+		if ip := a.Broadcast.To4(); ip != nil && !seen[ip.String()] {
+			seen[ip.String()] = true
+			targets = append(targets, net.UDPAddr{IP: ip, Port: discoveryPort})
+		}
+	}
+	return discoverUDP(targets, timeout)
+}
+
+func discoverUDP(targets []net.UDPAddr, timeout time.Duration) ([]proto.DiscoverReply, error) {
+	if timeout <= 0 {
+		return nil, nil
+	}
+	start := time.Now()
+	deadline := start.Add(timeout)
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-
-	// 往 ZeroTier 网段的定向广播地址发；没有 ZeroTier 网卡就退回全局广播
-	targets := map[string]bool{}
-	for _, a := range winsys.ZeroTierAddrs() {
-		targets[a.Broadcast.String()] = true
-	}
-	if len(targets) == 0 {
-		for _, a := range winsys.AllIPv4Addrs() {
-			targets[a.Broadcast.String()] = true
-		}
-	}
-	targets["255.255.255.255"] = true
-
-	for t := range targets {
-		dst := &net.UDPAddr{IP: net.ParseIP(t), Port: discoveryPort}
-		if dst.IP == nil {
-			continue
-		}
-		_, _ = conn.WriteToUDP([]byte(proto.DiscoverMagic), dst)
+	if err := conn.SetWriteDeadline(deadline); err != nil {
+		return nil, err
 	}
 
+	const rounds = 3
+	request := []byte(proto.DiscoverMagic)
+	type endpoint struct {
+		host string
+		port int
+	}
 	var out []proto.DiscoverReply
-	seen := map[string]bool{}
-	deadline := time.Now().Add(timeout)
-	_ = conn.SetReadDeadline(deadline)
+	seen := map[endpoint]bool{}
 	buf := make([]byte, 2048)
-	for time.Now().Before(deadline) {
-		n, peer, err := conn.ReadFromUDP(buf)
-		if err != nil {
-			break
+	for round := 1; round <= rounds && time.Now().Before(deadline); round++ {
+		for _, target := range targets {
+			// 单个网段发送失败时，其余网段仍可应答。
+			_, _ = conn.WriteToUDP(request, &target)
 		}
-		var rep proto.DiscoverReply
-		if json.Unmarshal(buf[:n], &rep) != nil || rep.Magic != proto.DiscoverMagic {
-			continue
+		// 到下轮广播前持续收包，三个窗口共用同一个总时限。
+		readUntil := deadline
+		if round < rounds {
+			readUntil = start.Add(timeout / rounds * time.Duration(round))
 		}
-		if rep.Host == "" {
-			rep.Host = peer.IP.String()
+		if err := conn.SetReadDeadline(readUntil); err != nil {
+			return out, err
 		}
-		key := fmt.Sprintf("%s:%d", rep.Host, rep.APIPort)
-		if seen[key] {
-			continue
+		for time.Now().Before(readUntil) {
+			n, peer, err := conn.ReadFromUDP(buf)
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				break
+			}
+			if err != nil {
+				return out, err
+			}
+			var rep proto.DiscoverReply
+			if json.Unmarshal(buf[:n], &rep) != nil || rep.Magic != proto.DiscoverMagic || rep.APIPort < 1 || rep.APIPort > 65535 {
+				continue
+			}
+			if rep.Host == "" {
+				rep.Host = peer.IP.String()
+			}
+			key := endpoint{host: rep.Host, port: rep.APIPort}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, rep)
 		}
-		seen[key] = true
-		out = append(out, rep)
 	}
 	return out, nil
 }

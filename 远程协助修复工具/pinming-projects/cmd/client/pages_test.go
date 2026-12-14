@@ -108,6 +108,10 @@ func TestClientPagesJSDOM(t *testing.T) {
 	runJSDOM(t, "frontend/jsdom_pages_test.js")
 }
 
+func TestClientScanFileStatusJSDOM(t *testing.T) {
+	runJSDOM(t, "frontend/jsdom_scan_file_status_test.js")
+}
+
 func runJSDOM(t *testing.T, script string) {
 	t.Helper()
 	root, err := filepath.Abs("../..")

@@ -21,6 +21,19 @@
     </div>
   </header>
 
+  <div id="storageTabsBar" class="storage-tabs-bar" hidden>
+    <div id="storageTabList" class="storage-tab-list" role="tablist" aria-label="储存端标签页"></div>
+    <button type="button" class="btn sm" id="storageAdd" aria-haspopup="dialog">＋ 添加储存端</button>
+    <button type="button" class="btn sm storage-shell-update" id="storageUpdate">检查更新</button>
+  </div>
+  <main id="storageTabStage" class="storage-tab-stage" hidden>
+    <div id="storageTabEmpty" class="storage-tab-empty">
+      <h2>打开储存端</h2>
+      <p>添加一台或多台储存端，在同一窗口中打开。</p>
+      <button type="button" class="btn primary" id="storageAddFirst" aria-haspopup="dialog">添加储存端</button>
+    </div>
+  </main>
+
   <header class="top">
     <span class="logo">XT项目管理</span>
     <span class="conn" id="connBox">
@@ -30,10 +43,11 @@
       <div class="drop-menu conn-menu" id="connMenu" hidden></div>
     </span>
     <span class="find-box" id="findBox" hidden>
-      <input type="text" id="findQ" placeholder="搜索全部文件名" spellcheck="false" autocomplete="off" />
+      <input type="text" id="findQ" placeholder="搜索文件或文件夹名称" spellcheck="false" autocomplete="off" />
       <div class="find-menu" id="findMenu" hidden></div>
     </span>
     <span class="spacer"></span>
+    <button type="button" class="btn sm" id="btnUserManual" aria-haspopup="dialog">使用说明</button>
     <button class="btn sm" id="btnSettings">设置</button>
     <button class="btn sm" id="btnReload">刷新</button>
     <button class="btn sm" id="btnConnDlg">连接设置</button>
@@ -67,6 +81,7 @@
       <div class="col-head">
         <span id="projColTitle">项目</span>
         <span class="spacer"></span>
+        <button class="btn sm" type="button" id="btnBackScanBrowse" hidden>返回浏览</button>
         <button class="btn sm primary" id="btnNewProject" disabled>新建</button>
         <button class="btn sm primary" id="btnMkdir" hidden disabled>新建文件夹</button>
       </div>
@@ -179,6 +194,7 @@
           <button type="button" class="tab on" data-set="window">窗口</button>
           <button type="button" class="tab" data-set="drive">我的网盘</button>
           <button type="button" class="tab" data-set="places">此电脑</button>
+          <button type="button" class="tab" data-set="scanSync">下载同步</button>
           <button type="button" class="tab" data-set="members" id="setTabMembers" hidden>成员</button>
         </nav>
         <div class="page-main" id="setBody">
@@ -204,19 +220,18 @@
               <div><span class="dot wait"></span><b>已申请使用储存端，等待管理员通过</b></div>
               <div class="hint" id="connPendingText" style="margin:6px 0 0">请联系储存端管理员授权，通过后会自动连接。</div>
             </div>
-            <div class="row">
+            <div class="row legacy-storage-picker">
               <button class="btn primary" id="btnDiscover">自动查找</button>
               <span id="discoverNote" class="hint" style="margin:0"></span>
             </div>
             <div id="foundList"></div>
-            <div class="row">
+            <div class="row legacy-storage-picker">
               <label class="lbl">储存端 IP</label>
-              <input type="text" id="connHost" class="mono" style="width:200px" placeholder="192.168.42.10" spellcheck="false" />
+              <input type="text" id="connHost" class="mono" style="width:200px" placeholder="192.168.70.10" spellcheck="false" />
               <label class="lbl" style="min-width:auto">端口</label>
               <input type="number" id="connPort" value="7820" style="width:90px" />
               <button class="btn primary" id="btnDoConnect">连接</button>
             </div>
-            <p class="hint" id="myAddrs"></p>
           </div>
           <div id="set-window">
             <p class="hint">点右上角关闭时，可缩到右下角托盘（任务栏不占位）或退出。左边最小化仍进任务栏。</p>
@@ -266,6 +281,10 @@
               <div id="placeDoctor" class="place-doctor" hidden></div>
               <p class="hint" id="placeHint">关掉软件后入口还在，点开会提示先打开用户端。</p>
             </div>
+          </div>
+          <div id="set-scan-sync" hidden>
+            <p class="hint">为每个扫描共享选择一个本机位置，再右击要同步的文件或文件夹，选择「下载并同步」。同步会保留共享中的文件夹层级，本机的改动只留在本机。</p>
+            <div id="scanSyncList" class="scan-sync-list"></div>
           </div>
           <div id="set-members" hidden>
             <p class="hint" id="memRoleLine"></p>
@@ -326,7 +345,7 @@
       <div class="offline-card">
         <div id="offlineMaskText">储存端已下线</div>
         <div class="offline-cloud" id="offlineCloud" hidden>
-          <p>文件可以先传到云端，储存端恢复后自动收回。</p>
+          <p>可以按权限在云端上传或下载文件。</p>
           <button type="button" class="btn primary" id="btnOfflineCloud">打开云端</button>
         </div>
       </div>
@@ -518,6 +537,12 @@
   <button type="button" data-act="archive" hidden title="项目已存档：先把云端没取回的文件收回本地，再关闭云端快照">已存档（关闭云端快照）</button>
   <button type="button" class="danger" data-act="delete">删除项目</button>
 </div>
+<div class="ctxmenu" id="scanFolderMenu" hidden>
+  <button type="button" data-act="list-synced" hidden>打开已同步文件夹</button>
+  <button type="button" data-act="open-local" hidden>打开本地文件夹</button>
+  <button type="button" data-act="sync">下载并同步</button>
+  <button type="button" data-act="rename">重命名</button>
+</div>
 <div class="overlay" id="dlgMoveProject" hidden>
   <div class="dialog">
     <h2>移动到其他共享</h2>
@@ -557,9 +582,13 @@
 </div>
 <div class="ctxmenu" id="fileMenu" hidden>
   <button type="button" data-act="open">打开</button>
+  <button type="button" data-act="open-local" hidden>打开本地文件夹</button>
   <button type="button" data-act="mkdir">新建文件夹</button>
   <button type="button" data-act="refresh">刷新</button>
   <button type="button" data-act="zip">打包下载</button>
+  <button type="button" data-act="sync" hidden>下载并同步</button>
+  <button type="button" data-act="open-local-file" hidden>打开本地文件</button>
+  <button type="button" data-act="reveal-local-file" hidden>打开文件所在位置</button>
   <button type="button" data-act="preview">在线查看</button>
   <button type="button" data-act="rename">重命名</button>
   <button type="button" data-act="download">下载文件</button>
@@ -577,7 +606,52 @@
     </div>
   </div>
 </div>
+<dialog id="userManualDialog" class="manual-dialog" aria-labelledby="userManualTitle">
+  <header>
+    <h2 id="userManualTitle">使用说明</h2>
+    <form method="dialog"><button type="submit" class="btn sm" autofocus>关闭</button></form>
+  </header>
+  <iframe id="userManualFrame" title="XT项目管理用户端使用说明"></iframe>
+</dialog>
+<dialog id="storagePicker" class="dialog storage-dialog" aria-labelledby="storagePickerTitle">
+  <form id="storagePickerForm" novalidate>
+    <h2 id="storagePickerTitle">添加储存端</h2>
+    <div class="storage-picker-heading">
+      <span id="storagePickerStatus" class="hint" role="status"></span>
+      <button type="button" class="btn sm" id="storagePickerRefresh">重新查找</button>
+    </div>
+    <div class="storage-picker-list" id="storagePickerList" aria-label="可打开的储存端"></div>
+    <fieldset class="storage-picker-manual">
+      <legend>手动添加</legend>
+      <label for="storageManualHost">主 IP</label>
+      <input id="storageManualHost" type="text" spellcheck="false" placeholder="例如 10.60.1.81" autocomplete="off" />
+      <label for="storageManualPort">端口</label>
+      <input id="storageManualPort" type="number" min="1" max="65535" value="7820" />
+      <label for="storageManualBackups">备用 IP</label>
+      <input id="storageManualBackups" class="storage-manual-backups" type="text" spellcheck="false" placeholder="选填，最多两个，用逗号隔开" autocomplete="off" />
+    </fieldset>
+    <p id="storagePickerError" class="storage-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" class="btn" id="storagePickerCancel">取消</button>
+      <button type="submit" class="btn primary" id="storagePickerOpen" disabled>打开所选</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="storageDisconnect" class="dialog storage-dialog" aria-labelledby="storageDisconnectTitle">
+  <form id="storageDisconnectForm">
+    <h2 id="storageDisconnectTitle">关闭储存端标签页</h2>
+    <p id="storageDisconnectText"></p>
+    <p id="storageDisconnectError" class="storage-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" class="btn" id="storageDisconnectCancel" autofocus>取消</button>
+      <button type="submit" class="btn danger" id="storageDisconnectConfirm">断开并关闭</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="toast" id="toast"></div>
+<script src="storage-tabs.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -26,13 +26,18 @@ func (a *App) panelBase() string {
 
 func (a *App) panelClient() *panel.Client {
 	c := panel.New(a.panelBase())
-	c.On401 = func() { _ = account.Clear() }
+	token := a.token()
+	c.On401 = func() {
+		if token != "" && a.token() == token {
+			_ = account.Clear()
+		}
+	}
 	return c
 }
 
 func (a *App) token() string {
 	f, err := account.Load()
-	if err != nil || f == nil {
+	if err != nil || f == nil || !a.acceptsAccount(f.User.ID) {
 		return ""
 	}
 	return f.Token
@@ -58,7 +63,11 @@ func (a *App) expireHint(err error) error {
 }
 
 func (a *App) localZeroTier() string {
-	return strings.ToLower(strings.TrimSpace(winsys.ZeroTierAddress()))
+	id := strings.ToLower(strings.TrimSpace(winsys.ZeroTierAddress()))
+	if a.cli != nil {
+		a.cli.SetZeroTierNodeID(id)
+	}
+	return id
 }
 
 // bindLocalNode 登录/注册后把本机 ZeroTier 追加到账号；已绑或本机没有节点则跳过。
@@ -73,16 +82,20 @@ func (a *App) bindLocalNode() {
 
 func (a *App) accountID() int {
 	f, err := account.Load()
-	if err != nil || f == nil {
+	if err != nil || f == nil || !a.acceptsAccount(f.User.ID) {
 		return 0
 	}
 	return f.User.ID
 }
 
+func (a *App) acceptsAccount(id int) bool {
+	return a.tabManager == nil || (a.tabAccount == id && a.workerContext().Err() == nil)
+}
+
 // pushAccountProfile 把本站姓名和账号报到已连接的储存端。
 func (a *App) pushAccountProfile() {
 	f, err := account.Load()
-	if err != nil || f == nil {
+	if err != nil || f == nil || !a.acceptsAccount(f.User.ID) {
 		return
 	}
 	name := strings.TrimSpace(f.User.Username)
@@ -105,15 +118,26 @@ func (a *App) pushAccountProfile() {
 }
 
 func (a *App) afterLogin() AccountView {
+	if a.tabs != nil {
+		a.tabs.changeAccount(a.accountID())
+	}
 	a.bindLocalNode()
 	v := a.AccountStatus()
-	a.pushAccountProfile()
+	if a.tabs == nil {
+		a.pushAccountProfile()
+	}
+	a.wakeScanSync()
 	return v
 }
 
 // AccountStatus 当前本站登录状态。
-func (a *App) AccountStatus() AccountView {
-	v := AccountView{PanelBase: a.panelBase(), LocalZeroTier: a.localZeroTier()}
+func (a *App) AccountStatus() (v AccountView) {
+	defer func() {
+		if a.tabs != nil {
+			a.tabs.changeAccount(a.accountID())
+		}
+	}()
+	v = AccountView{PanelBase: a.panelBase(), LocalZeroTier: a.localZeroTier()}
 	f, err := account.Load()
 	if (err != nil || f == nil || f.Token == "") && a.boxLogin() {
 		a.bindLocalNode()
@@ -123,6 +147,14 @@ func (a *App) AccountStatus() AccountView {
 		return v
 	}
 	u, err := a.panelClient().Me(f.Token)
+	current, _ := account.Load()
+	if current != nil && current.Token != f.Token {
+		v.LoggedIn, v.User = current.Token != "", current.User
+		return v
+	}
+	if current == nil {
+		return v
+	}
 	if err != nil {
 		if panel.IsTokenInvalid(err) {
 			_ = account.Clear()
@@ -231,14 +263,19 @@ func (a *App) ForgetLogin() error {
 
 // AccountLogout 退出并吊销令牌。
 func (a *App) AccountLogout() (AccountView, error) {
+	a.cancelScanSync()
+	if a.tabs != nil {
+		a.tabs.clearRemoteIdentities()
+	}
 	if t := a.token(); t != "" {
 		_ = a.panelClient().Logout(t)
 	}
 	_ = account.Clear()
+	a.cancelScanSync()
 	boxsso.OptOut(account.Dir())
 	a.forgetIdentity()
 	a.cli.SetIdentity(nil)
-	if a.cli.Configured() {
+	if a.tabs == nil && a.cli.Configured() {
 		_ = a.cli.ClearIdentity()
 	}
 	a.ClearPlaces()

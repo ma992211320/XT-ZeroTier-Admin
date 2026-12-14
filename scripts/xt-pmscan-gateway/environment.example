@@ -1,0 +1,7 @@
+# Install outside the repository with read access limited to the gateway service.
+# A private COS bucket host and that region's actual internal IPv4 CIDRs are required.
+PM_SCAN_COS_HOST=
+PM_SCAN_COS_CIDRS=
+PM_SCAN_TMP=/var/cache/xt-pmscan
+PM_SCAN_SOCKET=/run/xt-pmscan/gateway.sock
+PM_SCAN_SLOTS=16

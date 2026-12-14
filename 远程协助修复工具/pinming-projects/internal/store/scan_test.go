@@ -1,10 +1,13 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mustScanShare(t *testing.T, s *Store, name string) (*Share, string) {
@@ -158,6 +161,65 @@ func TestScanPathTraversal(t *testing.T) {
 		if _, _, err := s.ResolveScan(sh.ID, rel); err == nil {
 			t.Errorf("应拒绝 %q", rel)
 		}
+	}
+}
+
+func TestScanFolderCountCachesAndInvalidates(t *testing.T) {
+	s := newTestStore(t)
+	sh, ext := mustScanShare(t, s, "公司资料")
+	const folder = "扫描文件"
+	ctx := context.Background()
+	for _, name := range []string{"下一级", SysDir} {
+		path := filepath.Join(ext, folder, name)
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "a.txt"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantCount := func(path string, want int) {
+		t.Helper()
+		if got, err := s.CountScanFolder(ctx, sh.ID, path); err != nil || got != want {
+			t.Fatalf("CountScanFolder(%q) = %d, %v; want %d", path, got, err, want)
+		}
+	}
+	wantCount(folder, 2)
+	if err := os.WriteFile(filepath.Join(ext, folder, "外部增加.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantCount("./"+folder, 2)
+	if err := s.RemoveScan(EncodeScanID(sh.ID, folder+"/合同.pdf")); err != nil {
+		t.Fatal(err)
+	}
+	wantCount(folder, 2)
+	if err := s.RemoveScan(EncodeScanID(sh.ID, folder+"/外部增加.txt")); err != nil {
+		t.Fatal(err)
+	}
+	wantCount(folder, 1)
+
+	s.scanCounts.walk <- struct{}{}
+	defer func() { <-s.scanCounts.walk }()
+	wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if _, err := s.CountScanFolder(wait, sh.ID, ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued count should honor cancellation: %v", err)
+	}
+}
+
+func TestScanFolderCountRejectsInvalidPaths(t *testing.T) {
+	s := newTestStore(t)
+	sh, ext := mustScanShare(t, s, "公司资料")
+	for _, path := range []string{"../外部", "已有.txt", "不存在"} {
+		if _, err := s.CountScanFolder(context.Background(), sh.ID, path); err == nil {
+			t.Errorf("CountScanFolder accepted %q", path)
+		}
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(ext, "外部链接")); err != nil {
+		t.Skipf("cannot create directory symlink: %v", err)
+	}
+	if _, err := s.CountScanFolder(context.Background(), sh.ID, "外部链接"); err == nil {
+		t.Error("CountScanFolder accepted a symlink outside the share")
 	}
 }
 

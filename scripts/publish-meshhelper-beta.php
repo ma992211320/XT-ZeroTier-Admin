@@ -9,7 +9,7 @@ if (!$source || !preg_match('/^测试版-XT组网助手-Setup-(CS\d+\.\d+\.\d+)\
 }
 if (filesize($source) < 10000000 || !hash_equals($expected, hash_file('sha256', $source))) { throw new RuntimeException('候选大小或校验值不符合要求'); }
 define('ROOT_DIR', dirname(__DIR__)); define('APP_DIR', ROOT_DIR . '/app'); define('DB_DIR', ROOT_DIR . '/db');
-require DB_DIR . '/Connection.php'; require APP_DIR . '/services/BoxAppService.php';
+require DB_DIR . '/Connection.php'; require APP_DIR . '/modules/box/services/BoxAppService.php';
 $db = Connection::getInstance(); $service = new App\Services\BoxAppService($db);
 $before = $service->find('meshhelper');
 if (!$before || $before['file_prefix'] !== 'XT组网助手-' || !empty($before['beta_reg_key']) || !empty($before['beta_exe_name'])) { throw new RuntimeException('现有软件中心配置不是预期的共用安装项，未修改'); }

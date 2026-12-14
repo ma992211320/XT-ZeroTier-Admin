@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"pinming-projects/internal/store"
 	"pinming-projects/internal/winsys"
@@ -28,6 +30,8 @@ type Config struct {
 	AddNetworkPlaces *bool `json:"addNetworkPlaces,omitempty"`
 	// NetworkPlaces 每个共享是否挂到「此电脑 → 网络位置」，key 是共享 ID。
 	NetworkPlaces map[string]bool `json:"networkPlaces,omitempty"`
+	// ScopedNetworkPlaces keeps each account and storage's checkboxes independent.
+	ScopedNetworkPlaces map[string]map[string]bool `json:"scopedNetworkPlaces,omitempty"`
 	// PlacesMigrated 为 true 后，未单独勾选的共享默认不挂。
 	PlacesMigrated bool `json:"placesMigrated,omitempty"`
 	// ZeroTierNetworkID 上次在连接框填写的 16 位网络 ID。
@@ -49,12 +53,36 @@ type Config struct {
 
 // KnownServer 连过的一台储存端。
 type KnownServer struct {
-	InstallID string   `json:"installId"`
-	Name      string   `json:"name"`
-	Host      string   `json:"host"` // ZeroTier 主地址
-	Port      int      `json:"port"`
-	LANAddrs  []string `json:"lanAddrs,omitempty"`
-	LastUsed  string   `json:"lastUsed,omitempty"`
+	BackupHosts []string `json:"backupHosts,omitempty"`
+	InstallID   string   `json:"installId"`
+	Name        string   `json:"name"`
+	Host        string   `json:"host"` // ZeroTier 主地址
+	Port        int      `json:"port"`
+	LANAddrs    []string `json:"lanAddrs,omitempty"`
+	LastUsed    string   `json:"lastUsed,omitempty"`
+}
+
+func cloneConfig(src *Config) *Config {
+	if src == nil {
+		return &Config{}
+	}
+	cfg := *src
+	if src.AddNetworkPlaces != nil {
+		on := *src.AddNetworkPlaces
+		cfg.AddNetworkPlaces = &on
+	}
+	cfg.NetworkPlaces = maps.Clone(src.NetworkPlaces)
+	cfg.ScopedNetworkPlaces = maps.Clone(src.ScopedNetworkPlaces)
+	for key, places := range cfg.ScopedNetworkPlaces {
+		cfg.ScopedNetworkPlaces[key] = maps.Clone(places)
+	}
+	cfg.LANAddrs = slices.Clone(src.LANAddrs)
+	cfg.Servers = slices.Clone(src.Servers)
+	for i := range cfg.Servers {
+		cfg.Servers[i].LANAddrs = slices.Clone(src.Servers[i].LANAddrs)
+		cfg.Servers[i].BackupHosts = slices.Clone(src.Servers[i].BackupHosts)
+	}
+	return &cfg
 }
 
 // NetworkPlacesOn 旧版总开关：缺省当作开启。只给升级迁移用。

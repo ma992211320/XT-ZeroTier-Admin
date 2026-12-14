@@ -53,8 +53,19 @@ func HashToken(t string) string {
 
 // Register 注册或刷新一台设备。返回设备当前状态；已批准的设备直接可用。
 func (s *Store) Register(deviceID, machine, user, ip, secret string) (*Device, error) {
+	return s.RegisterWithZeroTier(deviceID, machine, user, ip, secret, "")
+}
+
+// RegisterWithZeroTier records the optional node address for display lookups.
+func (s *Store) RegisterWithZeroTier(deviceID, machine, user, ip, secret, nodeID string) (*Device, error) {
 	if deviceID == "" || secret == "" {
 		return nil, errors.New("注册信息不完整")
+	}
+	nodeID = strings.ToLower(strings.TrimSpace(nodeID))
+	if len(nodeID) != 10 {
+		nodeID = ""
+	} else if _, err := hex.DecodeString(nodeID); err != nil {
+		nodeID = ""
 	}
 	h := HashToken(secret)
 
@@ -73,14 +84,15 @@ func (s *Store) Register(deviceID, machine, user, ip, secret string) (*Device, e
 			return nil, ErrTooManyPending
 		}
 		d = &Device{
-			ID:        deviceID,
-			Machine:   machine,
-			User:      user,
-			IP:        ip,
-			TokenHash: h,
-			Status:    "pending",
-			Perms:     map[string]Perm{},
-			CreatedAt: now(),
+			ID:             deviceID,
+			Machine:        machine,
+			User:           user,
+			IP:             ip,
+			TokenHash:      h,
+			Status:         "pending",
+			Perms:          map[string]Perm{},
+			CreatedAt:      now(),
+			ZeroTierNodeID: nodeID,
 		}
 		s.cfg.Devices[deviceID] = d
 		if err := s.save(); err != nil {
@@ -102,6 +114,10 @@ func (s *Store) Register(deviceID, machine, user, ip, secret string) (*Device, e
 		d.TokenHash = h
 		d.Status = "pending"
 		d.Perms = map[string]Perm{}
+		d.ZeroTierNodeID = ""
+	}
+	if nodeID != "" {
+		d.ZeroTierNodeID = nodeID
 	}
 	d.Machine = machine
 	d.User = user

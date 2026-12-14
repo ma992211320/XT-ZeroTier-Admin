@@ -1,0 +1,32 @@
+<?php
+require __DIR__ . '/../../app/modules/remote/helpers/RemoteEnrollmentChallenge.php';
+use App\Helpers\RemoteEnrollmentChallenge;
+function checkChallenge($ok, $message){if(!$ok)throw new RuntimeException($message);}
+$db=new PDO('sqlite::memory:');$db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
+$db->exec('CREATE TABLE remote_enrollment_challenges(nonce TEXT PRIMARY KEY,user_id INT,device_id TEXT,public_key TEXT,expires_at INT,consumed_at INT)');
+$service=new RemoteEnrollmentChallenge($db);
+$pair=sodium_crypto_sign_keypair();$key=base64_encode(sodium_crypto_sign_publickey($pair));$now=1800000000;
+$c=$service->issue(7,'123456789',$key,$now);
+$sig=base64_encode(sodium_crypto_sign_detached($c['message'],sodium_crypto_sign_secretkey($pair)));
+checkChallenge($c['expires_at']===$now+90,'challenge must leave clock skew headroom');
+$clientNow=$now-30;
+checkChallenge($c['expires_at']>$clientNow && $c['expires_at']-$clientNow<=120,'existing client rejects a clock 30 seconds behind');
+checkChallenge(App\Helpers\RemoteDeviceProof::verify(7,'123456789',$c['nonce'],$c['expires_at'],$key,$sig,$now+89),'proof expired prematurely');
+checkChallenge(!App\Helpers\RemoteDeviceProof::verify(7,'123456789',$c['nonce'],$c['expires_at'],$key,$sig,$now+90),'shortened server expiry was bypassed');
+$db->beginTransaction();
+checkChallenge($service->consume(8,$c['nonce'],$sig,$key,$now)===null,'cross account');
+checkChallenge($service->consume(7,$c['nonce'],$sig,base64_encode(str_repeat('x',32)),$now)===null,'changed identity');
+checkChallenge($service->consume(7,$c['nonce'],'bad',$key,$now)===null,'wrong signature');
+checkChallenge($service->consume(7,$c['nonce'],$sig,$key,$now+120)===null,'expired');
+checkChallenge($service->consume(7,$c['nonce'],$sig,$key,$now)!==null,'valid proof');
+checkChallenge($service->consume(7,$c['nonce'],$sig,$key,$now)===null,'replay');
+$db->rollBack();
+$db->beginTransaction();
+checkChallenge($service->consume(7,$c['nonce'],$sig,$key,$now)!==null,'rollback must preserve challenge');$db->commit();
+$db->beginTransaction();checkChallenge($service->consume(7,$c['nonce'],$sig,$key,$now)===null,'committed replay');$db->commit();
+$active=$service->issue(8,'987654321',$key,$now+60);
+$service->issue(7,'123456789',$key,$now+120);
+$q=$db->prepare('SELECT COUNT(*) FROM remote_enrollment_challenges WHERE nonce=?');
+$q->execute([$c['nonce']]);checkChallenge((int)$q->fetchColumn()===0,'expired challenge retained');
+$q->execute([$active['nonce']]);checkChallenge((int)$q->fetchColumn()===1,'active challenge removed');
+echo "PASS: account isolation, identity rotation, expiry, replay, transaction rollback\n";

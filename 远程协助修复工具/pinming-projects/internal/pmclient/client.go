@@ -22,46 +22,89 @@ import (
 
 // Client 用户端到储存端的 API 客户端。
 type Client struct {
-	cfg         *Config
-	http        *http.Client
-	slow        *http.Client // 不设总超时，由 ctx 控制：大文件 done 要合并、扫描、落盘
-	transport   *http.Transport
-	route       lanRoute
-	cfgMu       sync.Mutex // 改储存端列表、线路相关配置时用
-	accountID   int
-	accountName string
-	identity    *proto.IdentityTicket
+	cfg            *Config
+	http           *http.Client
+	slow           *http.Client // 不设总超时，由 ctx 控制：大文件 done 要合并、扫描、落盘
+	transport      *http.Transport
+	route          lanRoute
+	cfgMu          sync.Mutex // 改储存端列表、线路相关配置时用
+	persistMu      sync.Mutex
+	session        *storageSession
+	accountID      int
+	accountName    string
+	identity       *proto.IdentityTicket
+	zeroTierNodeID string
 }
 
 // New 建客户端。
 func New(cfg *Config) *Client {
-	c := &Client{cfg: cfg}
+	return newClient(cfg, nil)
+}
+
+func newClient(cfg *Config, session *storageSession) *Client {
+	c := &Client{cfg: cfg, session: session}
 	c.transport = c.newTransport()
 	// 传输接口自己另开长超时的请求，这里的超时只管控制类接口
-	c.http = &http.Client{Timeout: 30 * time.Second, Transport: c.transport}
-	c.slow = &http.Client{Transport: c.transport}
+	c.http = c.httpClient(30 * time.Second)
+	c.slow = c.httpClient(0)
 	return c
 }
 
 // httpClient 访问储存端的客户端，timeout 为 0 表示不设总超时。都走同一个 Transport（局域网直连）。
 func (c *Client) httpClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, Transport: c.transport}
+	hc := &http.Client{Timeout: timeout, Transport: c.Transport()}
+	if c.session != nil {
+		hc.CheckRedirect = noStorageRedirect
+	}
+	return hc
 }
 
-// Config 当前配置。
-func (c *Client) Config() *Config { return c.cfg }
+// Config 当前配置。独立会话返回快照，通过 UpdateConfig 修改设置。
+func (c *Client) Config() *Config {
+	if c.session == nil {
+		return c.cfg
+	}
+	return c.ConfigSnapshot()
+}
+
+// ConfigSnapshot copies the current configuration, including nested settings.
+func (c *Client) ConfigSnapshot() *Config {
+	c.cfgMu.Lock()
+	defer c.cfgMu.Unlock()
+	return cloneConfig(c.cfg)
+}
 
 // Configured 是否已经填过储存端地址。
 func (c *Client) Configured() bool { return c.cfg.Host != "" && c.cfg.Port > 0 }
 
 // SetPanelAccount 注册时附带本站账号，待批准阶段也能让储存端/网站认出申请人。
 func (c *Client) SetPanelAccount(id int, name string) {
+	c.cfgMu.Lock()
+	defer c.cfgMu.Unlock()
 	c.accountID = id
 	c.accountName = strings.TrimSpace(name)
 }
 
 // SetIdentity 注册时附带网站身份票，储存端验过才认账号。nil 表示不带。
-func (c *Client) SetIdentity(t *proto.IdentityTicket) { c.identity = t }
+func (c *Client) SetIdentity(t *proto.IdentityTicket) {
+	c.cfgMu.Lock()
+	defer c.cfgMu.Unlock()
+	if t == nil {
+		c.identity = nil
+	} else {
+		ticket := *t
+		c.identity = &ticket
+	}
+}
+
+// SetZeroTierNodeID associates the existing local ZeroTier lookup with future registration requests.
+func (c *Client) SetZeroTierNodeID(id string) {
+	if id != "" {
+		c.cfgMu.Lock()
+		c.zeroTierNodeID = id
+		c.cfgMu.Unlock()
+	}
+}
 
 // BaseURL 储存端根地址。
 func (c *Client) BaseURL() string {
@@ -70,14 +113,18 @@ func (c *Client) BaseURL() string {
 
 // SaveZeroTierNetworkID 记住连接框里填过的网络 ID。
 func (c *Client) SaveZeroTierNetworkID(id string) error {
-	c.cfg.ZeroTierNetworkID = strings.ToLower(strings.TrimSpace(id))
-	return SaveConfig(c.cfg)
+	return c.UpdateConfig(func(cfg *Config) {
+		cfg.ZeroTierNetworkID = strings.ToLower(strings.TrimSpace(id))
+	})
 }
 
 // SetServer 指定储存端地址并保存。
 func (c *Client) SetServer(host string, port int) error {
 	if port == 0 {
 		port = proto.DefaultAPIPort
+	}
+	if c.session != nil {
+		return c.requireSessionEndpoint(host, port, "")
 	}
 	c.cfgMu.Lock()
 	c.cfg.Host, c.cfg.Port = host, port
@@ -90,10 +137,9 @@ func (c *Client) SetServer(host string, port int) error {
 			break
 		}
 	}
-	err := SaveConfig(c.cfg)
 	c.cfgMu.Unlock()
 	c.resetRoute()
-	return err
+	return c.SaveConfig()
 }
 
 // ---------------------------------------------------------------------------
@@ -116,7 +162,7 @@ func (c *Client) newReq(method, path string, body any) (*http.Request, error) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.cfg.Secret != "" {
+	if path != "/api/hello" && c.cfg.Secret != "" {
 		req.Header.Set("Authorization", "Bearer "+c.cfg.Secret)
 	}
 	req.Header.Set(proto.FeatureHeader, proto.FeatureScan)
@@ -150,11 +196,16 @@ func doneTimeout(size int64) time.Duration {
 }
 
 func (c *Client) doCallWith(hc *http.Client, ctx context.Context, method, path string, body, out any) error {
+	probe := probeFromContext(ctx)
 	if !c.Configured() {
+		probe.fail("build_request", "storage address is not configured")
 		return fmt.Errorf("还没连接储存端")
 	}
 	req, err := c.newReq(method, path, body)
 	if err != nil {
+		if probe != nil {
+			probe.fail("build_request", safeProbeError(err))
+		}
 		return err
 	}
 	if ctx != nil && ctx != context.Background() {
@@ -162,24 +213,44 @@ func (c *Client) doCallWith(hc *http.Client, ctx context.Context, method, path s
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		if probe != nil {
+			probe.fail("transport", safeProbeError(err))
+		}
 		if ctx != nil && ctx.Err() != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return fmt.Errorf("储存端响应超时，请检查网络后重试")
 			}
 			return ctx.Err()
 		}
+		if errors.Is(err, ErrStorageIdentityChanged) || errors.Is(err, context.Canceled) {
+			return err
+		}
 		return fmt.Errorf("连不上储存端 %s：%v", c.BaseURL(), netHint(err))
 	}
 	defer resp.Body.Close()
+	probe.response(resp.StatusCode)
+	if c.session != nil && path == "/api/hello" && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("储存端没有返回有效信息（HTTP %d）", resp.StatusCode)
+	}
 
 	var env proto.Resp
 	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		if probe != nil {
+			stage := "decode_response"
+			if ctx.Err() != nil || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+				stage = "read_response_body"
+			}
+			probe.fail(stage, safeProbeError(err))
+		}
 		if resp.StatusCode == http.StatusNotFound {
 			return fmt.Errorf("储存端版本过旧，不支持该功能，请先升级储存端")
 		}
 		return fmt.Errorf("储存端返回异常（HTTP %d）", resp.StatusCode)
 	}
 	if !env.Success {
+		if probe != nil {
+			probe.fail("storage_response", probeResponseError(env.Message))
+		}
 		return fmt.Errorf("%s", env.Message)
 	}
 	if out == nil {
@@ -187,9 +258,16 @@ func (c *Client) doCallWith(hc *http.Client, ctx context.Context, method, path s
 	}
 	b, err := json.Marshal(env.Data)
 	if err != nil {
+		if probe != nil {
+			probe.fail("decode_response", safeProbeError(err))
+		}
 		return err
 	}
-	return json.Unmarshal(b, out)
+	err = json.Unmarshal(b, out)
+	if probe != nil && err != nil {
+		probe.fail("decode_response", safeProbeError(err))
+	}
+	return err
 }
 
 // netHint 把底层网络错误翻译成现场能照着做的提示。
@@ -252,6 +330,13 @@ func (c *Client) Hello() (proto.DiscoverReply, error) {
 func (c *Client) HelloCtx(ctx context.Context) (proto.DiscoverReply, error) {
 	var rep proto.DiscoverReply
 	err := c.doCall(ctx, http.MethodGet, "/api/hello", nil, &rep)
+	if c.session != nil {
+		if err != nil {
+			c.session.verified.Store(false)
+		} else {
+			err = c.verifySessionReply(rep)
+		}
+	}
 	return rep, err
 }
 
@@ -279,6 +364,10 @@ func (c *Client) RegisterCtx(ctx context.Context) (proto.RegisterResp, error) {
 		"user":     winsys.CurrentUser(),
 		"secret":   c.cfg.Secret,
 	}
+	c.cfgMu.Lock()
+	if c.zeroTierNodeID != "" {
+		body["zeroTierNodeId"] = c.zeroTierNodeID
+	}
 	// 1.0.59 及更早的储存端只认自报的 accountId；新储存端忽略它，只认身份票。
 	if c.accountID > 0 {
 		body["accountId"] = c.accountID
@@ -287,6 +376,7 @@ func (c *Client) RegisterCtx(ctx context.Context) (proto.RegisterResp, error) {
 	if c.identity != nil {
 		body["identity"] = c.identity
 	}
+	c.cfgMu.Unlock()
 	err := c.doCall(ctx, http.MethodPost, "/api/register", body, &out)
 	return out, err
 }
@@ -300,7 +390,11 @@ func (c *Client) SubmitIdentity(t proto.IdentityTicket) (proto.Me, error) {
 
 // ClearIdentity 退出本站登录后通知储存端。
 func (c *Client) ClearIdentity() error {
-	return c.call(http.MethodDelete, "/api/identity", nil, nil)
+	return c.ClearIdentityCtx(context.Background())
+}
+
+func (c *Client) ClearIdentityCtx(ctx context.Context) error {
+	return c.doCall(ctx, http.MethodDelete, "/api/identity", nil, nil)
 }
 
 // Members 成员页数据，原样返回 JSON。
@@ -380,6 +474,20 @@ func (c *Client) Me() (proto.Me, error) {
 func (c *Client) SearchCatalog() (proto.CatalogResp, error) {
 	var out proto.CatalogResp
 	err := c.call(http.MethodGet, "/api/search/catalog", nil, &out)
+	return out, err
+}
+
+// SearchCatalogFor requests a bounded set of authorized file and folder matches.
+func (c *Client) SearchCatalogFor(query string, refresh bool) (proto.CatalogResp, error) {
+	var out proto.CatalogResp
+	if strings.TrimSpace(query) == "" {
+		return out, nil
+	}
+	params := url.Values{"q": {query}}
+	if refresh {
+		params.Set("refresh", "1")
+	}
+	err := c.call(http.MethodGet, "/api/search/catalog?"+params.Encode(), nil, &out)
 	return out, err
 }
 
@@ -484,22 +592,26 @@ func (c *Client) SearchFiles(projectID, category, relDir, q string) ([]proto.Fil
 
 // MkdirCategory 在项目分类相对路径下建文件夹。
 func (c *Client) MkdirCategory(projectID, category, relDir, name string) error {
-	return c.call(http.MethodPost, "/api/files/mkdir", proto.CategoryMkdirReq{
+	return c.mkdirCategoryCtx(context.Background(), projectID, category, relDir, name)
+}
+
+func (c *Client) mkdirCategoryCtx(ctx context.Context, projectID, category, relDir, name string) error {
+	return c.doCall(ctx, http.MethodPost, "/api/files/mkdir", proto.CategoryMkdirReq{
 		ProjectID: projectID, Category: category, Path: relDir, Name: name,
 	}, nil)
 }
 
-func (c *Client) ensureTargetDir(tgt UploadTarget) error {
+func (c *Client) ensureTargetDir(ctx context.Context, tgt UploadTarget) error {
 	if tgt.ProjectID == "" {
-		return c.ensureScanPath(tgt.ShareID, tgt.ScanPath)
+		return c.ensureScanPath(ctx, tgt.ShareID, tgt.ScanPath)
 	}
-	return c.ensureCatPath(tgt.ProjectID, tgt.Category, tgt.RelDir)
+	return c.ensureCatPath(ctx, tgt.ProjectID, tgt.Category, tgt.RelDir)
 }
 
-func (c *Client) ensureCatPath(projectID, category, rel string) error {
+func (c *Client) ensureCatPath(ctx context.Context, projectID, category, rel string) error {
 	cur := ""
 	for _, seg := range splitRelSegs(rel) {
-		err := c.MkdirCategory(projectID, category, cur, seg)
+		err := c.mkdirCategoryCtx(ctx, projectID, category, cur, seg)
 		if err != nil && !isAlreadyExists(err) {
 			return err
 		}
@@ -508,10 +620,10 @@ func (c *Client) ensureCatPath(projectID, category, rel string) error {
 	return nil
 }
 
-func (c *Client) ensureScanPath(shareID, rel string) error {
+func (c *Client) ensureScanPath(ctx context.Context, shareID, rel string) error {
 	cur := ""
 	for _, seg := range splitRelSegs(rel) {
-		err := c.ScanMkdir(shareID, cur, seg)
+		err := c.scanMkdirCtx(ctx, shareID, cur, seg)
 		if err != nil && !isAlreadyExists(err) {
 			return err
 		}
@@ -579,6 +691,17 @@ func (c *Client) OpenDownload(ctx context.Context, fileID string) (io.ReadCloser
 	return c.OpenDownloadAt(ctx, fileID, 0)
 }
 
+// DownloadError retains the HTTP status when storage rejects a download. A zero
+// status means that the connection failed before receiving a response.
+type DownloadError struct {
+	Status  int
+	Message string
+	Cause   error
+}
+
+func (e *DownloadError) Error() string { return e.Message }
+func (e *DownloadError) Unwrap() error { return e.Cause }
+
 // OpenDownloadAt 从 offset 起读下载流。储存端认 Range 时走 206；不认则跳过前缀。
 func (c *Client) OpenDownloadAt(ctx context.Context, fileID string, offset int64) (io.ReadCloser, int64, error) {
 	if fileID == "" {
@@ -601,7 +724,7 @@ func (c *Client) OpenDownloadAt(ctx context.Context, fileID string, offset int64
 	}
 	resp, err := c.httpClient(0).Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("下载失败: %s", netHint(err))
+		return nil, 0, &DownloadError{Message: fmt.Sprintf("下载失败: %s", netHint(err)), Cause: err}
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -625,10 +748,10 @@ func (c *Client) OpenDownloadAt(ctx context.Context, fileID string, offset int64
 		defer resp.Body.Close()
 		var env proto.Resp
 		_ = json.NewDecoder(resp.Body).Decode(&env)
-		if env.Message != "" {
-			return nil, 0, fmt.Errorf("%s", env.Message)
+		if env.Message == "" {
+			env.Message = fmt.Sprintf("下载失败（HTTP %d）", resp.StatusCode)
 		}
-		return nil, 0, fmt.Errorf("下载失败（HTTP %d）", resp.StatusCode)
+		return nil, 0, &DownloadError{Status: resp.StatusCode, Message: env.Message}
 	}
 }
 
@@ -639,28 +762,59 @@ func (c *Client) ScanList(shareID, rel string) ([]proto.ScanEntry, error) {
 
 // ScanListCtx 带超时的扫描目录列表。
 func (c *Client) ScanListCtx(ctx context.Context, shareID, rel string) ([]proto.ScanEntry, error) {
-	return c.scanList(ctx, shareID, rel, "")
+	return c.scanList(ctx, shareID, rel, "", false, false)
 }
 
-func (c *Client) scanList(ctx context.Context, shareID, rel, q string) ([]proto.ScanEntry, error) {
-	var out []proto.ScanEntry
-	u := fmt.Sprintf("/api/scan/list?shareId=%s&path=%s",
-		url.QueryEscape(shareID), url.QueryEscape(rel))
+// ScanListMetadataCtx requests a shallow listing for the Windows network location.
+func (c *Client) ScanListMetadataCtx(ctx context.Context, shareID, rel string) ([]proto.ScanEntry, error) {
+	return c.scanList(ctx, shareID, rel, "", true, false)
+}
+
+// ScanBrowse lists or searches using names and attributes without counting descendants.
+func (c *Client) ScanBrowse(shareID, rel, q string) ([]proto.ScanEntry, error) {
+	return c.scanList(context.Background(), shareID, rel, q, true, true)
+}
+
+func (c *Client) scanList(ctx context.Context, shareID, rel, q string, metadata, ordered bool) ([]proto.ScanEntry, error) {
+	params := url.Values{"shareId": {shareID}, "path": {rel}}
 	if q != "" {
-		u += "&q=" + url.QueryEscape(q)
+		params.Set("q", q)
 	}
-	err := c.doCall(ctx, http.MethodGet, u, nil, &out)
+	if metadata {
+		params.Set("metadata", "1")
+	}
+	if ordered {
+		params.Set("order", "name")
+	}
+	var out []proto.ScanEntry
+	err := c.doCall(ctx, http.MethodGet, "/api/scan/list?"+params.Encode(), nil, &out)
 	return out, err
 }
 
 // SearchScan 在扫描共享当前路径及以下按文件名搜索。
 func (c *Client) SearchScan(shareID, rel, q string) ([]proto.ScanEntry, error) {
-	return c.scanList(context.Background(), shareID, rel, q)
+	return c.scanList(context.Background(), shareID, rel, q, false, false)
+}
+
+// ScanFolderCount counts files on demand and allows more time for large trees.
+func (c *Client) ScanFolderCount(shareID, rel string) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	params := url.Values{"shareId": {shareID}, "path": {rel}}
+	var out struct {
+		FileCount int `json:"fileCount"`
+	}
+	err := c.callSlow(ctx, http.MethodGet, "/api/scan/count?"+params.Encode(), nil, &out)
+	return out.FileCount, err
 }
 
 // ScanMkdir 在扫描共享当前路径建文件夹。
 func (c *Client) ScanMkdir(shareID, rel, name string) error {
-	return c.call(http.MethodPost, "/api/scan/mkdir", proto.ScanMkdirReq{
+	return c.scanMkdirCtx(context.Background(), shareID, rel, name)
+}
+
+func (c *Client) scanMkdirCtx(ctx context.Context, shareID, rel, name string) error {
+	return c.doCall(ctx, http.MethodPost, "/api/scan/mkdir", proto.ScanMkdirReq{
 		ShareID: shareID, Path: rel, Name: name,
 	}, nil)
 }

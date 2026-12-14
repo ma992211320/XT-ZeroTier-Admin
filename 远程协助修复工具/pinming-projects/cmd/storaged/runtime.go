@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"pinming-projects/internal/guard"
-	"pinming-projects/internal/ipname"
 	"pinming-projects/internal/license"
 	"pinming-projects/internal/panel"
 	"pinming-projects/internal/srv"
@@ -30,16 +29,19 @@ type Runtime struct {
 	st  *store.Store
 	srv *srv.Server
 
-	stop     chan struct{}
-	syncMu   sync.Mutex
-	fwRemote string // 上次放行的来源，局域网开关变了要重设
+	stop          chan struct{}
+	syncMu        sync.Mutex
+	fwRemote      string // 上次放行的来源，局域网开关变了要重设
+	fwReady       bool
+	licensePaused atomic.Bool
 
 	aclSyncMu sync.Mutex
 	aclSoonMu sync.Mutex
 	aclSoon   *time.Timer
 	aclAgain  atomic.Bool
 
-	cloud cloudSync
+	cloud     cloudSync
+	scanCloud scanCloudWorker
 
 	updMu   sync.Mutex
 	updNote string // 远程更新的结果，报给网站显示
@@ -59,7 +61,7 @@ func NewRuntime(bs *Bootstrap) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := srv.New(srv.Config{Store: st, Version: AppVersion, AdminToken: bs.AdminToken})
+	s := srv.New(srv.Config{Store: st, Version: AppVersion, AdminToken: bs.AdminToken, ScanChangeCheck: func(id string) error { return scanCloudChangeCheck(st.Root(), id) }})
 	rt := &Runtime{bs: bs, st: st, srv: s, stop: make(chan struct{}), startupRepairs: repairs}
 	// 把网站地址缓存到引导配置；下次数据库打不开时，上报不必读库。
 	if base := st.Settings().PanelBase; base != bs.PanelBase {
@@ -80,7 +82,7 @@ func (rt *Runtime) Start() error {
 		return &startupError{stage: "license", err: err}
 	}
 	rt.srv.SyncOwner()
-	binds := rt.desiredBinds()
+	binds, remote := rt.desiredNetwork()
 	if winsys.PreferredListenIP() == "" {
 		log.Println("没有检测到 ZeroTier 网卡地址，暂时只在本机回环和局域网上服务；" +
 			"拿到虚拟网 IP 后会自动加上")
@@ -89,14 +91,15 @@ func (rt *Runtime) Start() error {
 	if err := rt.srv.Start(binds, rt.bs.APIPort, rt.bs.DiscoveryPort); err != nil {
 		return &startupError{stage: "listen", err: err}
 	}
-	rt.ensureFirewall()
+	rt.ensureFirewall(remote)
+	go rt.scanCloudLoop()
 	go rt.maintain()
 	go rt.aclWaitLoop()
 	rt.probeAudit()
 
 	log.Printf("项目管理储存端 %s 已启动", AppVersion)
 	log.Printf("  项目库: %s", rt.st.Root())
-	log.Printf("  监听:   %v 端口 %d", binds, rt.bs.APIPort)
+	log.Printf("  监听:   %v 端口 %d", rt.srv.ListenAddrs(), rt.bs.APIPort)
 	return nil
 }
 
@@ -112,8 +115,10 @@ func (rt *Runtime) lanIPs() []string {
 	return out
 }
 
-func (rt *Runtime) desiredBinds() []string {
-	return bindAddrs(winsys.PreferredListenIP(), rt.lanIPs())
+func (rt *Runtime) desiredNetwork() ([]string, string) {
+	zt := winsys.ZeroTierAddrs()
+	lan := rt.lanIPs()
+	return bindAddrs(zt, lan), firewallRemote(zt, len(lan) > 0)
 }
 
 // probeAudit 启动时确认审计目录可写。成功则记一条 service-start。
@@ -149,30 +154,30 @@ func (rt *Runtime) Stop() {
 //
 // 这里必须给出网段：不限来源等于把项目库暴露给这台机器所在的所有网络，
 // 包括办公网。拿不到网段时宁可不放行，让用户看到「连不上」也不要静默敞开。
-func (rt *Runtime) ensureFirewall() {
-	remote := rt.wantFirewallRemote()
+func (rt *Runtime) ensureFirewall(remote string) {
+	rt.fwReady = false
 	if remote == "" {
-		log.Println("没有 ZeroTier 网段也没开局域网直连，跳过防火墙放行（不会无差别开放端口）")
-		return
-	}
-	if err := winsys.EnsureFirewallRule(fwRuleAPI, rt.bs.APIPort, "TCP", remote); err != nil {
-		log.Printf("放行 TCP %d 失败（需要管理员）: %v", rt.bs.APIPort, err)
-		return
-	}
-	log.Printf("已放行 TCP %d，来源限定 %s", rt.bs.APIPort, remote)
-	if err := winsys.EnsureFirewallRule(fwRuleDiscovery, rt.bs.DiscoveryPort, "UDP", remote); err != nil {
-		log.Printf("放行 UDP %d 失败: %v", rt.bs.DiscoveryPort, err)
+		for _, rule := range []string{fwRuleAPI, fwRuleDiscovery} {
+			if winsys.FirewallRuleExists(rule) {
+				if err := winsys.RemoveFirewallRule(rule); err != nil {
+					log.Printf("清理防火墙规则 %s 失败: %v", rule, err)
+					return
+				}
+			}
+		}
+	} else {
+		if err := winsys.EnsureFirewallRule(fwRuleAPI, rt.bs.APIPort, "TCP", remote); err != nil {
+			log.Printf("放行 TCP %d 失败（需要管理员）: %v", rt.bs.APIPort, err)
+			return
+		}
+		if err := winsys.EnsureFirewallRule(fwRuleDiscovery, rt.bs.DiscoveryPort, "UDP", remote); err != nil {
+			log.Printf("放行 UDP %d 失败: %v", rt.bs.DiscoveryPort, err)
+			return
+		}
+		log.Printf("已放行 TCP %d 和 UDP %d，来源限定 %s", rt.bs.APIPort, rt.bs.DiscoveryPort, remote)
 	}
 	rt.fwRemote = remote
-}
-
-// wantFirewallRemote 当前应放行的来源（虚拟网段 + 局域网直连时的本地子网）。
-func (rt *Runtime) wantFirewallRemote() string {
-	zt := ""
-	if a := winsys.ZeroTierAddrs(); len(a) > 0 {
-		zt = a[0].CIDR
-	}
-	return firewallRemote(zt, len(rt.lanIPs()) > 0)
+	rt.fwReady = true
 }
 
 // maintain 后台维护：清过期回收站、清僵尸上传会话、刷人名。
@@ -194,6 +199,9 @@ func (rt *Runtime) maintain() {
 		case <-t.C:
 			rt.runMaintenanceOnce()
 		case <-locks.C:
+			if rt.licensePaused.Load() {
+				rt.refreshLicense()
+			}
 			if rt.startupReportsEnabled {
 				go flushStartupReports()
 			}
@@ -213,7 +221,10 @@ func (rt *Runtime) maintain() {
 func (rt *Runtime) syncNetwork() {
 	rt.syncMu.Lock()
 	defer rt.syncMu.Unlock()
-	binds := rt.desiredBinds()
+	if rt.licensePaused.Load() {
+		return
+	}
+	binds, remote := rt.desiredNetwork()
 	if !sameAddrSet(binds, rt.srv.ListenAddrs()) {
 		if err := rt.srv.SyncListen(binds, rt.bs.APIPort); err != nil {
 			log.Printf("调整监听地址失败: %v", err)
@@ -221,9 +232,9 @@ func (rt *Runtime) syncNetwork() {
 			log.Printf("监听地址已调整为 %v 端口 %d", rt.srv.ListenAddrs(), rt.bs.APIPort)
 		}
 	}
-	if remote := rt.wantFirewallRemote(); remote != "" &&
-		(remote != rt.fwRemote || !winsys.FirewallRuleExists(fwRuleAPI)) {
-		rt.ensureFirewall()
+	if !rt.fwReady || remote != rt.fwRemote || (remote != "" &&
+		(!winsys.FirewallRuleExists(fwRuleAPI) || !winsys.FirewallRuleExists(fwRuleDiscovery))) {
+		rt.ensureFirewall(remote)
 	}
 }
 
@@ -248,15 +259,44 @@ func (rt *Runtime) panelBase() string {
 	return b
 }
 
-func (rt *Runtime) runMaintenanceOnce() {
-	if err := renewStoredLicense(rt.st.Root(), rt.panelBase()); err != nil {
-		if _, cerr := license.Check(rt.st.Root(), time.Now()); cerr != nil {
-			log.Printf("许可失效，停止监听: %v", cerr)
-			rt.srv.Stop()
-		} else {
-			log.Printf("续票失败，仍在宽限期内: %v", err)
-		}
+func (rt *Runtime) refreshLicense() {
+	select {
+	case <-rt.stop:
+		return
+	default:
 	}
+	renewErr := renewStoredLicense(rt.st.Root(), rt.panelBase())
+	rt.syncMu.Lock()
+	defer rt.syncMu.Unlock()
+	select {
+	case <-rt.stop:
+		return
+	default:
+	}
+	if _, err := license.Check(rt.st.Root(), time.Now()); err != nil {
+		if !rt.licensePaused.Swap(true) {
+			rt.srv.Stop()
+			log.Printf("许可失效，停止监听并等待自动续票: %v", err)
+		}
+		return
+	}
+	if renewErr != nil {
+		log.Printf("续票失败，继续使用有效的本机许可: %v", renewErr)
+	}
+	if !rt.licensePaused.Load() {
+		return
+	}
+	binds, _ := rt.desiredNetwork()
+	if err := rt.srv.RestartListen(binds, rt.bs.APIPort, rt.bs.DiscoveryPort); err != nil {
+		log.Printf("许可已恢复，重新监听失败，稍后自动重试: %v", err)
+		return
+	}
+	rt.licensePaused.Store(false)
+	log.Printf("许可已恢复，已自动重新监听 %v 端口 %d", rt.srv.ListenAddrs(), rt.bs.APIPort)
+}
+
+func (rt *Runtime) runMaintenanceOnce() {
+	rt.refreshLicense()
 	rt.srv.SyncOwner()
 	st := rt.st.Settings()
 	if n := rt.st.PurgeRecycle(st.RecycleDays); n > 0 {
@@ -265,12 +305,8 @@ func (rt *Runtime) runMaintenanceOnce() {
 	if n := rt.st.PurgeUploads(48); n > 0 {
 		log.Printf("上传会话清理: 删除 %d 个 48 小时无进展的会话", n)
 	}
-	if st.PanelBase != "" && st.PanelToken != "" && st.NetworkID != "" {
-		res := ipname.Load(st.PanelBase, st.PanelToken, st.NetworkID,
-			rt.st.SysPath("ip-names.json"), 5*time.Second)
-		if n := rt.st.SetDisplayNames(res.Names); n > 0 {
-			log.Printf("人员名称: 更新 %d 台设备（%s）", n, res.Note)
-		}
+	if n, res := rt.srv.SyncPanelNames(5 * time.Second); n > 0 {
+		log.Printf("人员名称: 更新 %d 台设备（%s）", n, res.Note)
 	}
 }
 

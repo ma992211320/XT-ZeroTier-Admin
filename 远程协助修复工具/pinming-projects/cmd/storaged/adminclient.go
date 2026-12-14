@@ -92,10 +92,9 @@ func (c *adminClient) del(path string) error {
 	return c.call(http.MethodDelete, path, nil, nil)
 }
 
-// alive 服务是否可达。
+// alive 使用轻量的鉴权接口探活，避免完整状态中的 Defender 查询拖慢启动检查。
 func (c *adminClient) alive() bool {
-	var st proto.ServerStatus
-	return c.get("/api/admin/status", &st) == nil
+	return c.get("/api/admin/settings", nil) == nil
 }
 
 func q(v string) string { return url.QueryEscape(v) }

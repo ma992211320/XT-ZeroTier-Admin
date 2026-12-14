@@ -5,9 +5,9 @@ define('DB_DIR', ROOT_DIR . '/db');
 
 require ROOT_DIR . '/vendor/autoload.php';
 require_once DB_DIR . '/Connection.php';
-require APP_DIR . '/helpers/Security.php';
-require APP_DIR . '/helpers/Schema.php';
-require APP_DIR . '/services/PlatformMallService.php';
+require APP_DIR . '/common/helpers/Security.php';
+require APP_DIR . '/common/helpers/Schema.php';
+require APP_DIR . '/modules/mall/services/PlatformMallService.php';
 
 use App\Helpers\Schema;
 use App\Services\PlatformMallService;

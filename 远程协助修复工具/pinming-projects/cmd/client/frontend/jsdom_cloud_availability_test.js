@@ -16,11 +16,11 @@ async function main() {
   let now = Date.now();
   w.Date.now = () => now;
   const api = new Proxy({}, {get(_target, method) {return async (...args) => {
-    if(method === 'GetState') return {configured:true,status:'ok',host:'192.168.42.13',port:7820,serverName:'Storage A',version:'CS1.0.28'};
+    if(method === 'GetState') return {configured:true,status:'ok',host:'192.168.70.13',port:7820,serverName:'Storage A',version:'CS1.0.28'};
     if(method === 'CloudStatus') {
       box.cloudCalls.push(args);
       if(box.pending) return new Promise(resolve => box.pending.push(resolve));
-      return {available:box.available,shares:[],traffic:{online_enabled:true}};
+      return {available:box.available,shares:[{ id: "s", upload:true }],traffic:{online_enabled:true}};
     }
     if(method === 'WindowPrefs') return {closeAction:'ask'};
     if(method === 'AccountStatus') return {loggedIn:true,user:{}};
@@ -49,7 +49,7 @@ async function main() {
     w.S.state = {configured:true,status:'ok',host:'192.168.8.20',port:7820,serverName:'Storage B'};
     const current = w.refreshCloudAvailability(true); await tick();
     assert.strictEqual(box.pending.length,2);
-    box.pending[1]({available:true,shares:[],marker:'B',traffic:{online_enabled:true}});
+    box.pending[1]({available:true,shares:[{ id: 's', upload:true }],marker:'B',traffic:{online_enabled:true}});
     await current;
     box.pending[0]({available:false,shares:[],marker:'A',traffic:{online_enabled:true}});
     await old;

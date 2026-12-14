@@ -8,8 +8,8 @@ define('APP_DIR', ROOT_DIR . '/app');
 
 // 引入必要的文件
 require_once ROOT_DIR . '/db/Connection.php';
-require APP_DIR . '/helpers/ZeroTierApi.php';
-require APP_DIR . '/helpers/Security.php';
+require APP_DIR . '/common/helpers/ZeroTierApi.php';
+require APP_DIR . '/common/helpers/Security.php';
 
 use App\Helpers\Security;
 use App\Helpers\ZeroTierApi;

@@ -23,6 +23,7 @@ async function main() {
       return async (...args) => {
         box.calls.push([name, args]);
         if (name === 'GetState') return { status: 'offline', configured: true, host: '10.0.0.1', port: 7820, message: '储存端已下线' };
+        if (name === 'CloudStatus' && box.cloudStatus) return box.cloudStatus();
         if (name === 'CloudStatus') return {
           available: true, storageOnline: false, storageSeenAt: '2026-10-27 09:58:00', quota: 107374182400, used: 2058,
           shares: [{ id: 's1', name: '工程', download: true, upload: true, projects: [{ id: 'p1', name: '一号楼', categories: ['图纸', '合同'], retain: true }] }],
@@ -56,12 +57,24 @@ async function main() {
   await tick();
   assert(!$('offlineCloud').hidden, '离线遮罩上应有云端入口');
   assert(!$('cloudEntry').hidden, '左侧应有云端入口');
+  assert($('offlineMaskText').hidden, '有云端权限时不显示储存端已下线');
+  assert($('connText').textContent === '云端可用', '状态栏应提示云端可用');
 
+  box.cloudStatus = () => ({ available: true, canUpload: false, canDownload: false, shares: [{ upload: true, download: true }] });
+  await w.refreshCloudAvailability(true);
+  assert($('offlineCloud').hidden && !$('offlineMaskText').hidden && $('offlineMaskText').textContent === '储存端已下线', '没有实际上传或下载权限时才显示下线');
+
+  box.cloudStatus = () => ({ available: false, permissionUnknown: true });
+  await w.refreshCloudAvailability(true);
+  assert($('offlineCloud').hidden && !($('offlineMaskText').textContent.includes('已下线')), '查询失败不能判定无权限');
+
+  box.cloudStatus = null;
+  await w.refreshCloudAvailability(true);
   $('btnOfflineCloud').click();
   await tick(); await tick();
   assert(w.S.view === 'cloud' && !$('cloudPage').hidden, '打开云端页');
   assert(w.getComputedStyle($('offlineMask')).display === 'none', '云端页不被离线遮罩挡住');
-  assert($('cloudNote').textContent.includes('储存端离线'), '提示储存端离线');
+  assert(!$('cloudNote').textContent.includes('储存端离线') && $('cloudNote').textContent.includes('可以下载'), '云端页只说明可用的上传和下载操作');
   assert($('cloudSummary').textContent.includes('100.0 GB'), '显示容量');
   assert(w.C.category === '图纸', '默认第一个分类');
   assert($('cloudBody').querySelectorAll('tr').length === 2, '一个目录一个文件');

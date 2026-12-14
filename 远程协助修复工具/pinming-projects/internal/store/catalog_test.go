@@ -69,6 +69,51 @@ func TestCatalogTracksRenameAndDelete(t *testing.T) {
 	_ = sh
 }
 
+func TestCatalogIndexesEmptyProjectRoot(t *testing.T) {
+	s := newTestStore(t)
+	sh, project := mustShareProject(t, s)
+	s.SyncCatalog()
+
+	allowed := &Device{Perms: map[string]Perm{sh.ID: {Download: true}}}
+	_, items := s.CatalogFor(allowed)
+	var roots int
+	for _, item := range items {
+		if item.ProjectID != project.ID || !item.ProjectRoot {
+			continue
+		}
+		roots++
+		if item.Name != project.Name || item.ProjectName != project.Name || item.ShareID != sh.ID ||
+			item.Kind != "project" || !item.IsDir || item.FileID != "" || item.Category != "" || item.Rel != "" {
+			t.Fatalf("wrong project root: %+v", item)
+		}
+	}
+	if roots != 1 {
+		t.Fatalf("fileless project should have one root result, got %d: %v", roots, catalogNames(items))
+	}
+	_, hidden := s.CatalogFor(&Device{})
+	if len(hidden) != 0 {
+		t.Fatalf("unavailable share exposed through catalog: %v", catalogNames(hidden))
+	}
+
+	oldName := project.Name
+	if _, err := s.RenameProject(project.ID, "改名后空项目"); err != nil {
+		t.Fatal(err)
+	}
+	s.SyncCatalog()
+	_, items = s.CatalogFor(allowed)
+	if hasCatalogName(items, oldName) || !hasCatalogName(items, "改名后空项目") {
+		t.Fatalf("project rename did not update its root result: %v", catalogNames(items))
+	}
+	if err := s.DeleteProject(project.ID, "测试", "dev"); err != nil {
+		t.Fatal(err)
+	}
+	s.SyncCatalog()
+	_, items = s.CatalogFor(allowed)
+	if len(items) != 0 {
+		t.Fatalf("deleted project still has catalog entries: %v", catalogNames(items))
+	}
+}
+
 func TestCatalogHidesOtherSharesAndDrives(t *testing.T) {
 	s := newTestStore(t)
 	sh, p := mustShareProject(t, s)

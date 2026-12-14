@@ -6,7 +6,7 @@
 #define MyAppName "XT项目管理 用户端"
 ; 测试版由 publish-beta.sh 用 /DMyAppVersion=CS1.0.x 传入，这里只是正式版的缺省值
 #ifndef MyAppVersion
-#define MyAppVersion "1.0.75"
+#define MyAppVersion "1.0.78"
 #endif
 #define MyAppExeName "PinmingProjectsClient.exe"
 #define RepoRoot ".."
@@ -68,6 +68,10 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Services\WebClient\Parameters"; \
   ValueType: dword; ValueName: "FileSizeLimitInBytes"; ValueData: "4294967295"; \
   Flags: uninsdeletevalue
+; 给大目录的属性列表留出空间，保留管理员已配置的上限。
+Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Services\WebClient\Parameters"; \
+  ValueType: dword; ValueName: "FileAttributesLimitInBytes"; ValueData: "16777216"; \
+  Flags: createvalueifdoesntexist
 
 [Run]
 Filename: "{sys}\sc.exe"; Parameters: "config WebClient start= auto"; Flags: runhidden skipifdoesntexist

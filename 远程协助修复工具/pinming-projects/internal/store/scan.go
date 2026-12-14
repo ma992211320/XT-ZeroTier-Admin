@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io/fs"
@@ -11,8 +12,9 @@ import (
 
 // 扫描共享路径限制。
 const (
-	MaxScanDepth = 16
-	MaxScanList  = 5000
+	MaxScanDepth        = 16
+	MaxScanList         = 5000
+	maxScanMetadataList = 50000
 )
 
 // ScanEntry 扫描共享某一层里的文件或文件夹。
@@ -114,11 +116,17 @@ func (s *Store) RebindScanShare(id, externalPath string) (*Share, error) {
 			return nil, fmt.Errorf("目录已被扫描共享「%s」绑定", x.Name)
 		}
 	}
+	old := sh.ExternalPath
 	sh.ExternalPath = abs
 	if err := s.save(); err != nil {
+		sh.ExternalPath = old
 		return nil, err
 	}
-	s.noteCatalogScan(id)
+	if samePath(old, abs) {
+		s.noteCatalogScan(id)
+	} else {
+		s.noteCatalogScanRebind(id)
+	}
 	return sh, nil
 }
 
@@ -284,6 +292,18 @@ func (s *Store) resolveScanFileLocked(shareID, rel string) (*FileRef, error) {
 
 // ListScan 列出扫描共享某一层。rel 空表示根。
 func (s *Store) ListScan(shareID, rel string) ([]ScanEntry, error) {
+	return s.listScan(context.Background(), shareID, rel, true, true)
+}
+
+// ListScanMetadata 只列当前层，供打开目录时快速取得文件属性。
+func (s *Store) ListScanMetadata(ctx context.Context, shareID, rel string) ([]ScanEntry, error) {
+	return s.listScan(ctx, shareID, rel, false, false)
+}
+
+func (s *Store) listScan(ctx context.Context, shareID, rel string, countFiles, sortNames bool) ([]ScanEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	full, sh, err := s.ResolveScan(shareID, rel)
 	if err != nil {
 		return nil, err
@@ -299,12 +319,15 @@ func (s *Store) ListScan(shareID, rel string) ([]ScanEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) > MaxScanList {
+	if len(entries) > maxScanMetadataList || (countFiles && len(entries) > MaxScanList) {
 		return nil, ErrScanTooMany
 	}
 	baseRel := scanSlash(rel)
 	out := make([]ScanEntry, 0, len(entries))
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if e.Name() == SysDir || IsScanTempName(e.Name()) {
 			continue
 		}
@@ -317,7 +340,7 @@ func (s *Store) ListScan(shareID, rel string) ([]ScanEntry, error) {
 		}
 		child := e.Name()
 		if baseRel != "" {
-			child = baseRel + "/" + e.Name()
+			child = baseRel + "/" + child
 		}
 		item := ScanEntry{
 			ID:      EncodeScanID(sh.ID, child),
@@ -328,9 +351,14 @@ func (s *Store) ListScan(shareID, rel string) ([]ScanEntry, error) {
 		}
 		if e.IsDir() {
 			item.Size = 0
-			item.FileCount = countScanVisibleFiles(filepath.Join(full, e.Name()))
+			if countFiles {
+				item.FileCount = countScanVisibleFiles(filepath.Join(full, e.Name()))
+			}
 		}
 		out = append(out, item)
+	}
+	if !sortNames {
+		return out, nil // 资源管理器按用户选择的列排序。
 	}
 	return sortedByName(out, func(x ScanEntry) string {
 		prefix := "1/"
@@ -342,16 +370,26 @@ func (s *Store) ListScan(shareID, rel string) ([]ScanEntry, error) {
 }
 
 func countScanVisibleFiles(dir string) int {
+	n, _ := walkScanFileCount(context.Background(), dir, func(fn fs.WalkDirFunc) error {
+		return filepath.WalkDir(dir, fn)
+	}, false)
+	return n
+}
+
+func walkScanFileCount(ctx context.Context, root string, walk func(fs.WalkDirFunc) error, requireRoot bool) (int, error) {
 	n := 0
-	_ = filepath.WalkDir(dir, func(fp string, d fs.DirEntry, err error) error {
+	err := walk(func(fp string, d fs.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
+			if requireRoot && fp == root {
+				return err
+			}
 			return nil
 		}
 		if d.IsDir() {
-			if fp == dir {
-				return nil
-			}
-			if d.Name() == SysDir {
+			if fp != root && d.Name() == SysDir {
 				return filepath.SkipDir
 			}
 			return nil
@@ -365,7 +403,7 @@ func countScanVisibleFiles(dir string) int {
 		n++
 		return nil
 	})
-	return n
+	return n, err
 }
 
 func sortScanHits(in []ScanEntry) []ScanEntry {
@@ -380,9 +418,21 @@ func sortScanHits(in []ScanEntry) []ScanEntry {
 
 // SearchScan 在扫描共享当前路径及以下按文件名子串搜索。q 为空时与 ListScan 相同。
 func (s *Store) SearchScan(shareID, rel, q string) ([]ScanEntry, error) {
+	return s.searchScan(context.Background(), shareID, rel, q, true)
+}
+
+// SearchScanMetadata 按原有顺序浏览或搜索，只返回条目属性。
+func (s *Store) SearchScanMetadata(ctx context.Context, shareID, rel, q string) ([]ScanEntry, error) {
+	return s.searchScan(ctx, shareID, rel, q, false)
+}
+
+func (s *Store) searchScan(ctx context.Context, shareID, rel, q string, countFiles bool) ([]ScanEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	q = strings.TrimSpace(q)
 	if q == "" {
-		return s.ListScan(shareID, rel)
+		return s.listScan(ctx, shareID, rel, countFiles, true)
 	}
 	full, sh, err := s.ResolveScan(shareID, rel)
 	if err != nil {
@@ -399,6 +449,9 @@ func (s *Store) SearchScan(shareID, rel, q string) ([]ScanEntry, error) {
 	var out []ScanEntry
 	visited := 0
 	err = filepath.WalkDir(full, func(fp string, d fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if walkErr != nil {
 			return nil
 		}
@@ -448,7 +501,9 @@ func (s *Store) SearchScan(shareID, rel, q string) ([]ScanEntry, error) {
 		}
 		if d.IsDir() {
 			item.Size = 0
-			item.FileCount = countScanVisibleFiles(fp)
+			if countFiles {
+				item.FileCount = countScanVisibleFiles(fp)
+			}
 		}
 		out = append(out, item)
 		if len(out) >= MaxSearchHits {

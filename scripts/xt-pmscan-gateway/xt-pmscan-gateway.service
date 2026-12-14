@@ -1,0 +1,23 @@
+[Unit]
+Description=XT private scan share download gateway
+After=network-online.target
+
+[Service]
+Type=simple
+User=www
+Group=www
+EnvironmentFile=/etc/xt-pmscan-gateway.env
+RuntimeDirectory=xt-pmscan
+RuntimeDirectoryMode=0750
+CacheDirectory=xt-pmscan
+CacheDirectoryMode=0700
+ExecStart=/usr/local/libexec/xt-pmscan-gateway
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

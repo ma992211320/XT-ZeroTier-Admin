@@ -39,16 +39,16 @@
 
 | 现有位置 | 能复用的内容 | 新功能必须补足的内容 |
 |---|---|---|
-| app/services/PlatformMallService.php | 商城、余额、订单和消费记录 | 云端产品、订单价格快照、并发扣款与唯一幂等约束 |
-| app/helpers/ProductTiers.php | 档位选择与后端校验模式 | 不能直接把网络节点数量字段当作云容量，需要独立容量语义 |
-| app/helpers/StoragedLicense.php | 许可、机主、安装绑定 | 云端订阅绑定稳定许可ID，不能只绑会变化的安装ID |
-| app/helpers/StoragedAcl.php | 网站权限快照、批准/吊销指令、120秒离线阈值 | 云端有效权限、离线目录；快照不得覆盖网站未完成的权限操作 |
+| app/modules/mall/services/PlatformMallService.php | 商城、余额、订单和消费记录 | 云端产品、订单价格快照、并发扣款与唯一幂等约束 |
+| app/modules/mall/helpers/ProductTiers.php | 档位选择与后端校验模式 | 不能直接把网络节点数量字段当作云容量，需要独立容量语义 |
+| app/modules/projects/helpers/StoragedLicense.php | 许可、机主、安装绑定 | 云端订阅绑定稳定许可ID，不能只绑会变化的安装ID |
+| app/modules/projects/helpers/StoragedAcl.php | 网站权限快照、批准/吊销指令、120秒离线阈值 | 云端有效权限、离线目录；快照不得覆盖网站未完成的权限操作 |
 | internal/pmclient/route.go | 局域网和 ZeroTier 线路选择 | 目前不是 COS 云端切换；需按文件修订号路由 |
 | internal/pmclient/transfer.go、pending.go | 分块、续传、哈希、本地待传记录 | 云上传会话、容量预留、应急标记和取回确认 |
 | internal/store/upload.go、assemble.go | 本地上传落盘、同名处理、历史归档 | 云任务幂等、本地持久接收账本、准确回执 |
 | internal/store/file.go、catalog.go | 文件目录及基于路径的文件句柄 | 稳定云文件ID、目录修订、项目设置；路径句柄不能充当永久云ID |
 | internal/srv/auth.go、identity.go | 已批准设备、网站签名身份和共享权限 | 网站在线验证的云会话，不能仅凭自报账号或旧24小时身份票授权 |
-| app/helpers/MailSettings.php、app/services/SmtpMailer.php | 已有 SMTP 设置和投递服务 | 可取消、可去重、可重试的邮件任务队列 |
+| app/common/helpers/MailSettings.php、app/common/services/SmtpMailer.php | 已有 SMTP 设置和投递服务 | 可取消、可去重、可重试的邮件任务队列 |
 
 表中 internal 路径均位于 远程协助修复工具/pinming-projects/ 下。README 与当前代码可能存在版本差异，具体行为以代码为准，例如当前上传实现已包含扫描共享覆盖前归档逻辑。
 
@@ -347,9 +347,9 @@ COS实际占用还包含未完成分块、待删对象和覆盖事务中的短�
 
 | 环节 | 做法 | 代码 |
 |---|---|---|
-| 配置 | 后台「项目云端」填桶、地域、密钥（sodium 加密存 settings.project_cloud），每台储存端容量、测试名单；「检测连接」走一遍写读删 | app/controllers/ProjectCloudAdminController.php |
-| 上传 | 网站核权限和容量后签每个分块的 PUT 地址（12 小时），客户端直传 COS；complete 时网站 ListParts 核对再合并、HEAD 核大小 | app/services/CosClient.php、ProjectCloudService.php |
-| 下载 | 网站核权限后 X-Accel-Redirect 给 nginx，nginx 从 COS 内网（区域内网 DNS）流式转发，PHP 不占进程 | nginx extension/xt.example.test/pmcloud.conf |
+| 配置 | 后台「项目云端」填桶、地域、密钥（sodium 加密存 settings.project_cloud），每台储存端容量、测试名单；「检测连接」走一遍写读删 | app/modules/projects/controllers/ProjectCloudAdminController.php |
+| 上传 | 网站核权限和容量后签每个分块的 PUT 地址（12 小时），客户端直传 COS；complete 时网站 ListParts 核对再合并、HEAD 核大小 | app/modules/projects/services/CosClient.php、ProjectCloudService.php |
+| 下载 | 网站核权限后 X-Accel-Redirect 给 nginx，nginx 从 COS 内网流式转发，PHP 不占进程 | nginx extension/<站点>/pmcloud.conf |
 | 储存端 | 每 15 秒心跳顺带 pmcloud/sync：报项目结构（变了才报），领待接收文件 → 网关断点下载、核 SHA-256 → 走与直传相同的准入和落盘 → 回执；本地 landed.json 防回执丢失后重复落盘；云端保留项目每 5 分钟比对一次，补传或撤镜像 | cmd/storaged/cloudsync.go、internal/srv/cloud.go |
 | 用户端 | 连续 15 秒连不上储存端后新上传直接走云端；直传中途连不上自动转云端（从头传，操作 ID 写进 uploads.json 可续传）；离线遮罩和左栏有「云端」页，可浏览、上传、下载；储存端收回后弹提示 | internal/pmclient/queue.go、cmd/client/cloud.go |
 
@@ -369,7 +369,7 @@ COS实际占用还包含未完成分块、待删对象和覆盖事务中的短�
 
 ## 14. 云端扩容套餐（2026-10-28）
 
-- 只有 Ultra（管理员按 Ultra）能买，容量和 Ultra 赠送的叠加。代码 `app/services/ProjectCloudPlans.php`，表 `pm_cloud_subs`。
+- 只有 Ultra（管理员按 Ultra）能买，容量和 Ultra 赠送的叠加。代码 `app/modules/projects/services/ProjectCloudPlans.php`，表 `pm_cloud_subs`。
 - 套餐（settings.project_cloud.plans，后台「项目云端 · 云端扩容套餐」可改价、停售、新增；默认）：100 GB 连续订阅 ¥21/月、单月原价 ¥30；700 GB 连续订阅 ¥100/月、单月原价 ¥168。
 - 连续订阅：开通时余额须 ≥ 3 个月订阅费；每月到期自动扣；到期前 3 天余额不够发站内通知；扣不成功宽限 3 天、每小时重试，仍失败结束；会员不是 Ultra 了不再续扣。可随时取消，用到本期结束。
 - 单月：不续费；同套餐再买顺延一个月。单月改连续订阅本期不收钱。
@@ -393,7 +393,7 @@ COS实际占用还包含未完成分块、待删对象和覆盖事务中的短�
 - 上传流量 = 计费文件的大小（取消的不算）；下载流量 = 储存端收回计费文件的大小（拒收的不算）；用户端在云端页下载不算。按储存端机主、自然月统计，直接从 pm_cloud_files 汇总。
 - 额度：机主会员等级每月送的上传/下载流量（`membership_tiers.cloud_up_gb` / `cloud_down_gb`，后台「会员」里按等级设，Ultra 默认各 10 GB；管理员按 Ultra），加上本月买的流量包（`pm_cloud_traffic_subs`，当月有效、可叠加）。会员页 /membership 和用户中心会员页按这两个值显示。
 - 上传流量不够：在线云端上传被拒 `TRAFFIC_EXCEEDED`；后台没开放在线上传时被拒 `ONLINE_CLOUD_OFF`，用户端在线时也不显示云端入口。下载流量不够：计费文件先留在云端不下发，买了流量包或下月再收回。
-- 流量包：后台「项目云端 · 流量」设开关和流量包（上传 GB、下载 GB、价格/月，只能停售不能删，默认 50 GB + 50 GB ¥10，待定价）。机主在网站「储存端 · 项目云端」买，可勾自动续费：每月 1 号起定时任务 `pmcloud_traffic` 按现价再买一个，余额不够就停并通知。代码 `app/services/ProjectCloudTraffic.php`。
+- 流量包：后台「项目云端 · 流量」设开关和流量包（上传 GB、下载 GB、价格/月，只能停售不能删，默认 50 GB + 50 GB ¥10，待定价）。机主在网站「储存端 · 项目云端」买，可勾自动续费：每月 1 号起定时任务 `pmcloud_traffic` 按现价再买一个，余额不够就停并通知。代码 `app/modules/projects/services/ProjectCloudTraffic.php`。
 - 储存端「概览 · 云端容量」可以买流量包（CS1.0.26 起，机主账号登录，接口 /api/desktop/pmcloud/traffic/buy、/traffic/cancel）。
 
 ## 17. 上传慢时提示改传云端（2026-10-30，用户端 CS1.0.26）
@@ -436,9 +436,223 @@ COS实际占用还包含未完成分块、待删对象和覆盖事务中的短�
 
 ### 18.5 测试与工作量
 
-- 在 `tests/project_cloud_service_test.php`（SQLite + 假 COS）里覆盖第 11 节相关验收：重复领取、跨月未处理、t1 边界未传完、部分取回、扩容转正式、删除与取回同时到达、最后提醒失败推迟删除。
+- 在 `tests/projects/project_cloud_service_test.php`（SQLite + 假 COS）里覆盖第 11 节相关验收：重复领取、跨月未处理、t1 边界未传完、部分取回、扩容转正式、删除与取回同时到达、最后提醒失败推迟删除。
 - 工作量：网站服务、定时任务和邮件约 4～5 天；用户端和储存端界面与回执约 3～4 天；测试约 2 天；合计约 2 周。
 
 ### 18.6 优先级
 
 截至 2026-11-07，云端测试版有 3 个储存端账号、58 个项目、105 个文件，没有付费扩容。应急额度只在「正式容量已满且储存端离线」时才起作用，建议等有付费用户或出现过容量用满的情况再做；在那之前，容量不足的提示引导购买扩容即可。
+
+## 19. 网页端云端文件（只读，2026-12-02）
+
+网站用户中心新增「储存端 · 云端文件」页（`/user/cloud-files`）：登录后按文件夹浏览、在线查看、下载有云端副本的文件——项目共享的离线暂存和云端保留、扫描共享已发布的目录。只读，没有上传、删除、改名、移动；只在储存端本地、没上云的文件网页看不到。首版不做文件夹打包下载、Office 在线预览、项目共享全局搜索。
+
+| 环节 | 做法 | 代码 |
+|---|---|---|
+| 身份 | 网页没有设备 ID。机主、副管理员（`acl_deputy_ids`）看这台储存端的全部共享；普通成员取名下所有「已批准」用户端的 download 权限并集，逐台先过 `pendingAcl()`：网站上改了但储存端还没执行的降权立即生效，待执行的撤销让那台设备不算，只收紧不放宽。上下文的 perms 只有 download | ProjectCloudService::webLicenses / webContext |
+| 目录 | `kind=project` 走 `clientList()`，`kind=scan` 走 `scanList()`（分页、搜索、快照校验；`SCAN_CHANGED` 时页面重读状态再列一次）。首次同步还没发布的扫描共享，网页端可以先看草稿里已经同步到的部分（`scanList` / `scanDownloadRow` 的 `$allowDraft`，桌面端不受影响）：储存端按路径排序逐项写记录，父目录一定先于子项、文件记录只在上传完成后才写入，所以草稿是一份结构完整、按路径顺序变长的前缀。页面标「同步中」并提示已同步条数；发布时版本号不变，正在浏览的人不会被打断；换了草稿版本才返回 `SCAN_CHANGED`。开了云端但一个版本都还没有的列为「等待同步」，不可点。只有上传权限的共享不显示 | webStatus / webList |
+| 下载 | 每次请求重新核权限，再 X-Accel-Redirect 到 `/_pmcloud_cos/`，nginx 从 COS 内网流式转发；类型、文件名（`attachment; filename*=UTF-8''…`）、不缓存都写进预签名参数由 COS 返回，支持 Range | webFileRow / browserTarget / sendToBrowser，nginx extension/<站点>/pmcloud.conf |
+| 预览 | 图片、PDF、视频、音频，以及不超过 1MB 的文本（txt/log/md/csv/json，html、xml 只显示源码）可以在线看；白名单类型走 `/_pmcloud_inl/`，nginx 把 Content-Disposition 改写成 inline。HTML、SVG、XML 永不内联，由服务端强制：不在白名单的即使请求预览也按附件返回 | ProjectCloudService::$inlineTypes，nginx extension/pmcloud-inline.conf |
+| 页面 | 两栏：左栏储存端下拉（机主排最前）、在线状态、容量、共享列表；右栏项目下拉、分类、面包屑、文件表格；点「查看」弹窗预览（← → 切换、Esc 关闭）。窄屏左栏折到顶部、表格隐藏时间和状态列、弹窗全屏 | projects/views/user/cloud_files.php、public/js/cloud-files.js、design-system/cloud-files.css |
+
+- 路由 `/user/cloud-files`、`/user/cloud-files/api`（POST JSON，校验 `X-CSRF-Token`，每账号 120 次/分）、`/user/cloud-files/download`、`/user/cloud-files/inline`，都要求登录。核不过返回说明文字（text/plain + nosniff），不给任何文件内容。
+- 网页端的下载和预览都直连 COS，不经 `/_pmscan_cos/` 的扫描网关（它把类型写死成 octet-stream、不带文件名）。桌面端 `sendDownload()` 没改。网页端下载不计云端流量（同用户端在云端页下载）。
+- nginx 的 X-Accel 内部跳转会保留 PHP 的响应头：控制器在交给 nginx 前清掉会话的 Cache-Control / Expires / Pragma 和默认的 Content-Type，否则和 COS 的头重复、类型被拼上 charset。
+- 直连 COS 的两个 location 都显式 `proxy_set_header Range $http_range;`，否则 Range 到不了 COS，断点续传和视频拖动进度条都不生效（实测总是 200 全量）。桌面端下载项目云端文件走同一个 location，同样受益。
+- 首次同步中的清单边同步边变长，按名称排序分页会错位：页面追加「加载更多」的结果时按路径去重，页码仍按服务端返回的条数推进。已发布之后再次同步的共享仍读已发布的清单，草稿里新传的文件要等发布。
+- 测试：`tests/projects/project_cloud_web_test.php`（身份、并集、待执行指令、取文件行、内联白名单、交给 nginx 的地址）、`tests/projects/cloud_files_ui_test.js`（页面流程）。上线时用临时夹具在真实浏览器里过了一遍：下载的中文文件名、Range 206、图片 / 文本 / PDF 预览、拒绝路径、手机宽度。
+
+## 20. 扫描共享首次同步：重来时不重传（2026-12-02）
+
+扫描共享（`kind=scan`）的同步流程（网站 `ScanCloudActions`，储存端 `cmd/storaged/scancloud.go`）：
+
+- 储存端先列出整个目录树并按路径排序，`scan/begin` 开一个新的草稿版本，然后逐项处理：网站能按「路径哈希 + 大小 + SHA-256」找到现成的 `ready` 记录就直接复用 `file_id`，否则分块上传；每 500 条记录发一次 `scan/entries`。父目录先于子项，文件记录只在上传完成后才写入，所以草稿始终是一份结构完整、按路径顺序变长的前缀（CS1.0.48 起目录记录先全部发出、文件并行上传，见第 21 节）。
+- 全部发完后再列一遍目录，确认同步期间没有变化；`scan/commit` 校验记录数和父目录后一次性发布，旧版本的记录删掉，没有清单引用的文件回收。
+- 已发布的清单不可变。已发布的共享再次同步时，网页端和桌面端照常读已发布的清单。
+
+以前 `scan/begin` 会先把所有没有清单引用的扫描文件标记删除。首次同步没有已发布的版本，重来一次旧草稿的记录就全删，已上传的文件全部回收；而复用查询只认 `ready`，于是从头重传。储存端重启、同步期间目录有增删改（触发「目录在同步过程中变化，将重试」）、网络或网站中断都会重来。
+
+现在：
+
+- `scan/begin` 只回收没传完的分块上传：客户端每次重来都换新的操作 ID，这类记录复用不了，不取消的话分块会话会一直占空间。上传完的文件留着，重来时逐个复用，只需要重发记录。
+- 源目录里已经没有的文件，等 `scan/commit` 发布、关闭共享、或 72 小时无动作的 `scanSweep` 再回收。在这之前它们仍占容量，和同步进行中一样。
+- `pm_cloud_files` 加了索引 `idx_scan_reuse (license_id, share_id, name(64), size)`。复用查询以前被优化器当成小表、按主键整表扫，两三万行时每次没命中约 20 ms，文件越多越慢；现在命中和没命中都是 0.2 ms。
+- 测试：`tests/projects/project_scan_sync_test.php` 按储存端的调用顺序走完整的 begin → init / complete → entries → commit，覆盖重来时复用、没传完的回收、发布后回收源目录里已经没有的文件、关闭共享。
+
+## 21. 扫描共享首次同步提速（储存端 CS1.0.48，2026-12-02）
+
+串行上传会让每个文件分别等候网络往返。大量小文件的首次同步尤其容易受此开销影响。
+
+储存端（`cmd/storaged/scancloud.go` 的 `syncScanShare`）改了三处，网站只加了进度展示：
+
+- **目录记录先发。** 列完目录后先把所有目录记录发给网站，再上传文件。父目录一定先于子项（网页端在首次同步中按文件夹浏览、`scan/commit` 校验父目录都靠这个），文件夹结构也一开始就完整可见。
+- **文件并行上传。** 文件按路径顺序派给 4 个线程（`scanUploadWorkers`），传完的记录按完成顺序攒批，每 500 条（`scanEntryBatch`）发一次 `scan/entries`，同一时间只有一批在发。任何一个文件失败就取消其余上传，这一轮作废、下一分钟重来；传完的文件网站留着，重来时不重传（第 20 节）。网站的 `scan/init`、`scan/entries`、`scan/commit` 本来就按许可证行锁串行处理，不用改。并行会提高上行带宽的占用峰值。
+- **小文件只读一遍。** 不超过 16 MB（`scanBufferMax`）的文件一次读进内存，哈希和上传用同一份数据（`scanBufferUpload`、`pmcloud.PutScanBuffer`），内存上限约 4 × 16 MB；更大的文件照旧流式（`scanStreamUpload`：读一遍算哈希，再读一遍传，传完校验两次读的哈希一致）。
+
+内存路径怎么发现「读完以后源文件被改了」：读之前记下文件的变更戳（Linux 的 ctime、Windows 的 ChangeTime，连同 inode / 文件 ID），上传完成后比对，同长度、同修改时间的替换也能发现。变更戳的时间按系统时钟的节拍走（Linux 最长 10 毫秒，Windows 15.6 毫秒），同一个节拍里的两次写入戳相同，分不出来；所以写完不到 25 毫秒（`scanStampSettle`）的文件不走内存路径，退回流式靠哈希比对。整轮结束时照旧再列一遍目录，和开始时的清单逐项比对。
+
+草稿的形态因此变了：CS1.0.47 及以前是按路径顺序变长的前缀，CS1.0.48 起是「目录先全、文件陆续补齐」。网页端和发布校验都只要求父目录先于子项，不依赖文件顺序。
+
+**进度上报。** `scan/begin` 多带一个 `file_count`（非目录的条目数，列目录时就知道）。网站存进 `pm_scan_shares.expected_files`，`webStatus` 和草稿模式的 `scan/list` 返回 `files_done` / `files_total`，网页端显示「已同步 N / 共 M 个文件」和进度条。老版本储存端不带这个字段，`expected_files` 为 0，网页照旧显示「已同步 N 个文件」。储存端本地的状态文件还是每 3 秒落一次盘，桌面端不变。
+
+**测试。** `cmd/storaged/scancloud_test.go`：
+
+- `TestScanCloudParallelUpload`：假网站 + 假 COS。第一次上传等第二个并发上传到位再放行，串行实现会等到超时、同时上传的峰值停在 1；校验目录记录都先于文件记录、`file_count` 等于文件数、记录分多批且每批不超上限、传完的每个文件字节和校验值对得上；首次同步中断后重来只登记不传；在已发布版本上增量同步时没变的文件本地直接沿用。假网站的共享状态都加了锁。
+- `TestScanCloudFailureCancelsUploads`：第 5 个文件登记失败，这一轮返回错误、不提交记录、不发布，其余上传被取消；重来后每个文件最多再传一次，外加失败时正在传的那几个。
+- `TestScanCloudDoesNotCompleteChangedSource`：内存路径、流式路径、刚写出来的文件三种情况，都不合并传到一半被同长度、同修改时间替换的源文件。
+- `internal/pmcloud`：`TestPutScanBufferAndParts`（内存上传和流式上传的分块范围一致，校验不符报错，空文件传一个空块）、`TestScanBeginReportsFileCount`。
+
+构建脚本跑测试时不带 `-race`；发布前在本机对 `cmd/storaged` 的扫描用例单独跑过 `go test -race`。
+
+**发布。** 测试版 CS1.0.48，功能目录 `_dev/projects-scan-parallel.BmDbnqzB`，流程同 CS1.0.46 / 47（候选包 → Wine 静默安装比对 → 确认后发布）。这次构建环境有两处和上次不同，以后发储存端版本要注意：候选副本不带 `node_modules`，`cmd/client`、`cmd/storaged` 的 jsdom 测试会自己 `npm install`，需要新版 `node`，而系统的 `npm` 只能在自带的 Node 12 下运行（`build.sh` 里做了处理）；`TestWebsiteKeepsMovePerm` 读功能目录下的 `app/`（网站的 `StoragedAcl.php` 等文件的副本，按网站现有目录层级摆放），发版前要换成网站的当前版本。测试版储存端在 30 分钟内自动升级，升级会重启服务，正在跑的首次同步重来一次（不重传）。
+
+
+## 22. 网页端末端文件夹打包下载（2026-12-02）
+
+进到末端文件夹（里面没有子文件夹）以后，面包屑那一行最右边有「打包下载」：把这个文件夹里的文件打成一个 zip 下载，解压出来是一个以文件夹命名的目录。项目共享的子目录、扫描共享的文件夹都行；扫描共享首次同步中的草稿也能打，里面是已经同步到的文件。
+
+**只有末端文件夹能打。** 扫描共享可以包含多层档案目录，上面几层动辄几万个文件，打包没有意义，所以里面还有子文件夹的目录不显示按钮，服务器也拒绝（`ZIP_NOT_LEAF`，提示再点进一层）。网页按列表判断：两种列表都是文件夹在前，读到的条目里有文件夹就不是末端；搜索时列表是搜索结果，不代表这个文件夹的内容，按钮一律不显示。当天第一版对任何文件夹都能打、连子文件夹一起装，按客户要求改成了这样。
+
+流程（`ProjectCloudWebController::api()` 的 `op=zip` → `ProjectCloudService::webFolderZip()`，代码在 `services/CloudZipActions.php`）：
+
+1. 核权限（同下载：`requireDownload` + 共享的 download 权限），确认是末端文件夹：扫描共享查 `pm_scan_entries` 里这个目录下有没有目录，项目共享查有没有文件在更深的目录里（`rel_dir LIKE '目录/%'`）；不是就返回 `ZIP_NOT_LEAF`。是就只列直下的文件（扫描共享查 `pm_scan_entries` + `pm_cloud_files`，项目共享查 `pm_cloud_files.rel_dir`），先校验上限。
+2. 从 COS 内网批量取文件（`CosClient::fetch()`：curl 多并发 8 个，边收边算 SHA-256，长度、校验值和记录对不上就整包作废），用 `ZipArchive` 原样存放（图片、PDF 本来就压缩过，不再压缩），条目保留源文件的修改时间。
+3. zip 写进 `/data/xt-runtime/pmcloud-zip/<令牌>.zip`；令牌记在会话里（`$_SESSION['cf_zip']`），15 分钟内有效。
+4. 页面拿到领取地址 `/user/cloud-files/zip?token=…`，用隐藏的 iframe 去领。控制器再核一次权限，`X-Accel-Redirect` 到 nginx 的 `/_pmcloud_zip/`，由 nginx 发静态文件。文件名放在 `?n=` 里，由 nginx 写成 `Content-Disposition`。
+
+不让 PHP 边取边发的原因：FPM 的 `request_terminate_timeout` 是 100 秒，慢速浏览器会让 PHP 进程超时、下载半截；nginx 发文件不占 PHP 进程，还支持断点续传。
+
+上限（都在取文件之前检查，超了返回 `ZIP_TOO_LARGE` 等，页面在按钮下面显示原因；清单只多取一个文件来判断超过上限，不用整个读进内存）：
+
+| 项 | 上限 |
+| --- | --- |
+| 一个包 | 最多 3000 个文件，压缩前合计 1 GiB（服务器从 COS 内网取实测约 60 MB/s） |
+| 暂存目录 | 所有包合计 4 GiB；拼包过程中大文件还有一份落盘副本，按两倍计 |
+| 时间 | 80 秒没拼完就放弃，给 FPM 的 100 秒留余量 |
+| 频率 | 每个账号 5 分钟 6 次 |
+
+内存：一批最多 16 个文件、合计 16 MiB，写进 zip 就 `close()` 落盘（`addFromString` 的内容到 `close()` 为止都在内存里），下一批再打开接着写；超过 4 MiB 的文件先落盘再进包，各占一批。拼 1 GiB 的包内存占用也只有几十 MB。
+
+清理：每次打包前把暂存目录里超过 15 分钟的文件删掉。下载开始后文件被删也不影响那次下载（Linux 上已打开的文件内容还在）。
+
+
+测试：`tests/projects/project_cloud_web_test.php`（要 `php -n -d extension=zip`：已发布 / 草稿文件夹、中文文件夹名、有子文件夹的和只有子目录的返回 `ZIP_NOT_LEAF`、包里只有直下的文件、项目共享子目录、大文件落盘、分多批、成员权限、各项上限、取不到和内容不符、过期清理、领取前核权限）、`tests/projects/cos_fetch_test.php`（对着本机内置服务器走真的 curl 多并发）、`tests/projects/cloud_files_ui_test.js`（按钮只在末端文件夹出现：有子文件夹的不显示、搜索时不显示、换目录后等新列表读到再定；打包中的状态、领取、出错提示）。
+
+部署要点见 `deployment.md`：nginx 的 `pmcloud-zip.conf` 和暂存目录 `/data/xt-runtime/pmcloud-zip`。
+
+
+## 23. 后台「云端文件」：按目录浏览 COS 上的全部文件（2026-12-03）
+
+`/admin/project-cloud` 多了一个「云端文件」标签（`#files`），管理员在这里按客户的目录结构浏览 COS 上的全部文件，像资源管理器一样。「储存端」表格每行多了「浏览」按钮，点了切到这个标签并选中这台储存端。
+
+COS 里每个文件是一个对象（`pm/储存端编号/月份/随机编号`），直接看桶看不出目录；目录结构在数据库里（`pm_cloud_files` + `pm_scan_entries`），也就是客户在网页端「云端文件」看到的那棵树。所以取文件、下载、打包复用网页端的接口，只读：没有逐个删除、改名、移动，能删的只有对账列出来的孤儿对象。设计稿：`docs/设计稿/V1 项目云端-云端文件-无限画布.html`。
+
+### 23.1 页面
+
+- 顶栏：储存端下拉、搜索框（只有扫描共享有）、「刷新统计」「对账」，右边是「统计于 MM-DD HH:MM」；对过账的话旁边有「上次对账 …：孤儿 N · 缺失 N」，点开看上次的结果。
+- 概要条：在线状态、云端占用 / 配额（进度条）、开通方式（测试名单 / 会员 / 会员过期 / 未开通），然后是各共享的标签（类型、项目数或同步进度、合计大小），点了直接进这个共享。
+- 左边目录树：共享 → 项目 → 分类 → 文件夹，点开才加载下一层，每个节点带合计大小；上面的框按名字筛选（只在已经展开的部分里找）。点名称进入，点箭头只展开。
+- 右边是当前目录：面包屑，子文件夹在前（文件数、子文件夹数、合计大小、最新修改时间），然后是直下的文件（大小、时间、操作：查看 / 下载 / 复制路径）。进到末端文件夹后面包屑右边出现「打包下载」（规则同第 22 节）。每页 200 个，底部「加载更多」。
+- 搜索：这个文件夹含下级里文件名匹配的文件，结果带所在目录，点目录直接进。搜索时只列结果，不列文件夹。
+- 「内容」「状态」两列按需出现（有下一层文件夹或搜索时才有「内容」，有还没传完、离线传的文件时才有「状态」），把宽度留给名称。窄屏（≤960px）上下堆叠，隐藏其中几列。
+- 标签页切到这一页才读数据（页面脚本切换后派发 `pa:tab-shown`；「浏览」按钮派发 `pa:show-tab`）。
+
+### 23.2 管理员身份
+
+`ProjectCloudService::adminContext($licenseId)`：这台储存端的全部共享都有下载权限，上下文带 `admin` 标志。网页端的几个入口把 `requireDownload($license)` 换成了 `requireDownloadCtx($ctx)`：带 `admin` 标志时跳过「会员过期锁定」的检查，所以会员过期被锁住的储存端管理员照样能看、能下载（只读、记日志）；普通用户的行为不变。涉及的入口：`scanShares`、`scanList`、`scanDownloadRow`、`webFileRow`、`webFolderZip`、`zipDownloadPath`。
+
+### 23.3 接口
+
+控制器 `CloudFilesAdminController`（写法同 `ProjectCloudWebController`），都要管理员登录：
+
+| 路由 | 作用 |
+| --- | --- |
+| `POST /admin/project-cloud/files` | JSON，带 `X-CSRF-Token`。`op`：`summary`（概要 + 各共享统计时间）、`tree`（某节点的下一层）、`list`（下一层 + 文件，每页 200，带 `query`、`offset`）、`refresh`（重算统计）、`zip`（打包，返回领取地址）、`reconcile`（`run` 为真才现算，否则只返回上次的结果）、`orphans`（删除选中的孤儿，`keys`） |
+| `GET /admin/project-cloud/file`、`/inline` | 下载、在线查看，`license_id`、`kind`、`file_id`。和网页端一样交给 nginx 的 `/_pmcloud_cos/`、`/_pmcloud_inl/` |
+| `GET /admin/project-cloud/zip?token=` | 领取打好的包，`/_pmcloud_zip/` |
+
+限频：每个管理员 120 次 / 分钟；打包、删孤儿另算，各 5 分钟 6 次。nginx 不用改。
+
+节点在接口里的寻址（`adminNode()`）：
+
+- 扫描共享：`kind=scan`、`share_id`、`path`（共享里的路径，空串是根）。节点哈希沿用清单里的 `path_hash` / `parent_hash`。
+- 项目共享：`kind=project`、`share_id`、`level`（0 共享、1 项目、2 分类、3 文件夹）、`project_id`、`category`、`rel`。哈希是「共享 ID、项目 ID、分类、相对路径」拼起来后的 SHA-256，父节点就是去掉最后一段。「（未分类）」的分类在库里是空串，光看 `category` 分不清是项目还是分类，所以要带 `level`。
+
+### 23.4 目录统计表 `pm_cloud_dir_stats`
+
+每个目录节点一行：标签、路径、层级、直下的子目录数、合计（含子文件夹）的文件数和字节数、最新修改时间、统计时间。主键是 储存端 + 共享 + 版本 + 节点，另有父节点索引（`idx_pm_cloud_dir_stats_parent`）。`rev` 是扫描共享的清单版本号，项目共享是空串。建表在 `ProjectCloudService::createTables()` 里。示例这台现在 30,187 行、19 MB。
+
+重算（`adminStatsEnsure()`）：统计超过 10 分钟（`STATS_TTL`）就在读到时自动重算，页面上有「刷新统计」。换了版本（下一轮同步）旧的行删掉；共享关掉云端后它的行也清掉。写在一个只碰统计表的短事务里（先删后插）。
+
+- 扫描共享（`adminStatsScan()`）：目录记录和「能下载的文件 + 大小」用不带缓冲的普通 `SELECT` 流着读出来，在 PHP 里按父目录汇总直下的文件数、大小、最新时间，再由深到浅往上加，边算边 100 行一批写入。文件几十万个只过一遍，进内存的只有目录（约 30 MB；FPM 的 `memory_limit` 是 128M）。还没传完的文件不计。
+- 项目共享（`adminStatsProject()`）：文件少，在 PHP 里按 共享 / 项目 / 分类 / 路径 汇总；没有文件的项目和分类也列出来（大小为 0）。
+
+**读清单不能用 `INSERT … SELECT`、也不能放进事务。** 默认的 REPEATABLE READ 下 `INSERT … SELECT` 会给源表（`pm_scan_entries`、`pm_cloud_files`）加共享锁，储存端正在往这两张表里写首次同步的记录，会被挡到锁等待超时（50 秒）。2026-12-03 第一次上线时就是这样：储存端的一批记录写不进去，这一轮作废，约 10 分钟后才重来。普通 `SELECT` 是一致性读、不加锁，所以现在全部是「不加锁地读、只在统计表上写」。
+
+### 23.5 对账
+
+`POST …/files` 的 `op=reconcile&run=1`：用 `CosClient::listObjects()` 把桶里 `pm/<储存端>/` 下的对象列一遍（每页 1000 个，封顶 500 页），和 `pm_cloud_files`、`pm_cloud_speedtests` 逐个比。键只留 60 位指纹（SHA-256 的前 15 个十六进制），几十万个对象也只占几十 MB；库里的行同样流着读。
+
+- 桶里有、库里没有记录（或已标记删除）且形状已知的是**孤儿**（`extra`）；库里说有、桶里没有的是**缺失**（`missing`，只报告）。
+- 不算数的：等待删除的（`deleting`）；核对开始之后才传完的（`ready_at` 晚于开始时间）；对账开始前一个小时内才出现在桶里、库里还没有记录的（`recent`，可能是文件先传完、记录后到）；不在本系统两种键形状（文件 `pm/<id>/<年月>/<32 位>-<8 位>`、测速 `pm/<id>/speedtest/<16 位>`）里的对象（`other`，只报告）。
+- 结果存 `logs/cloud-reconcile/<储存端>.json`。打开页面只读这个文件，不现算。
+
+`CosClient::listObjects()` 逐个 `<Contents>` 解析。COS 的 XML 里顺序是 Key、LastModified、ETag、Size：一开始用一条跨标签的正则一次扫完，每个匹配会吃掉下一个对象的开头，正好漏掉一半，对账报了三万多个假「缺失」；按对象逐个解析后对上。`tests/projects/cos_list_test.php` 盯着这个。
+
+### 23.6 孤儿清理
+
+`op=orphans` → `adminDeleteOrphans()`。只删同时满足这几条的对象：上次对账的孤儿清单里有它；在这台储存端的前缀下；键的形状是上面的两种；`pm_cloud_files` 里没有还占着它的记录（上传中、可用、等待删除的，或 `rejected` 且没删的），`pm_cloud_speedtests` 里也没有 `deleted = 0` 的；删除前逐个再核一次。库里已经标记删除的记录不拦——那正是要清的。一次最多 200 个（`ORPHAN_KEYS`）。删完把上次对账的结果里对应的条目去掉，页面不用为此重新对账。
+
+### 23.7 审计
+
+管理员的查看、下载、打包、领取压缩包、刷新统计、对账、删除孤儿都用 `Security::log()` 写进 `logs/<日期>.log`，一条一行：管理员编号和用户名、储存端、文件编号和名字、所在的共享和目录、大小。
+
+### 23.9 测试
+
+- `tests/projects/project_cloud_admin_test.php`（要 `php -n -d extension=zip`）：管理员身份、不受过期锁定影响；扫描共享和项目共享的统计逐层正确（根目录直接放文件的、空文件夹、只有子目录的、还没传完的不计、由深到浅汇总）；10 分钟内不重算、过期或手动刷新才重算、换版本删旧行；目录树、列表、分页、搜索；下载、打包；对账的各类排除、复用上次结果、复算、没列完；删孤儿只删清单里没有记录占着的。
+- `tests/projects/cos_list_test.php`：`listObjects()` 的解析和翻页。
+- `tests/projects/admin_cloud_files_ui_test.js`：页面逻辑（手写 DOM shim，`children` 只含元素，和浏览器一致）。
+
+### 23.10 没做的
+
+逐个删除、改名、移动、上传；空间分析（子文件夹占比、最大的文件、类型分布、导出清单）。
+
+## 24. 扫描共享重来时批量核对，不再重读文件（网站 + 储存端 CS1.0.49，2026-12-03）
+
+首次同步只要重来一轮（储存端重启、升级、断网、同步期间目录有增删改、网站出错），CS1.0.48 都会把每个文件整个重读一遍算 SHA-256，再逐个 `scan/init` 问网站有没有。文件数量很大时，重新读取并逐项核对会延长恢复时间。
+
+原因在储存端的流程：没变的文件「本地直接沿用」只对**已发布版本**生效（`prior` 来自本地清单，而本地清单要网站有 `active` 版本才认）。首次同步没有已发布版本，重来时它不知道上一轮登记到了哪里，只能从头逐个读。
+
+### 24.1 网站（先上线，老版储存端照常工作）
+
+都在 `ScanCloudActions.php`，不加表、不加列：
+
+- `scan/begin`：不再把非发布版本的记录全删，**上一轮没跑完的草稿记录留一代**，响应多一个 `previous`（没有就是空串）；更早的版本照旧删。这一代在 `scan/commit` 发布、关闭共享、72 小时无动作的 `scanSweep` 时一起删。
+- 新接口 `POST /api/desktop/software/pmcloud/scan/reuse`（`scanReuse`）：`{share_id, snapshot, previous, entries:[{path, size, mtime}]}`，每批最多 500。按路径在 `previous` 这一代里找：修改时间相同、文件仍是 `ready`、大小相同，就返回现成的 `file_id`，否则 0（`file_ids` 和请求逐项对应）。要上传权限，核对 `snapshot` 是当前草稿。**只读、不开事务、不加锁**：`scan/init` 每秒十几次，不能挡（23.4 节的教训）。路径超过 200 个分块查。
+- `scan/entries` 不改：它本来就接受这些 `file_id`（校验的是属于这台、这个共享、`ready`、名字等于路径哈希）。
+
+### 24.2 储存端（CS1.0.49）
+
+- `pmcloud.Storage.ScanBegin` 多返回 `previous`；新增 `ScanReuse`（一批最多 500 个 `ScanReuseItem{path, size, mtime}` → `[]file_id`）。
+- `syncScanShare`：目录记录发完后、上传之前加一步——不在本地已发布清单里的文件先按批核对，命中的直接登记（不打开文件、不算校验值），没命中的才进原来的 4 线程读文件 / 上传流程。
+- 兼容：网站没有这个接口（404）或核对出错，记一条日志、当作全部没命中，走原来的路，不耽误这一轮；只有 `SCAN_CHANGED`（这一轮已作废）才报错。
+
+### 24.3 取舍
+
+- 批量核对只比路径、大小、修改时间，不读内容：两轮之间「同长度、同修改时间的替换」发现不了（发布后的增量同步靠本地清单的变更戳能发现，这里没有）。换来的是不读 110 GB。
+- 网站上扫描记录最多多留一代，首次同步期间表暂时大一倍，发布时清掉。
+- 重来一次的耗时变成：列两遍目录（预计 1～3 分钟）+ 几百次小请求（十几秒）。发布后的实测见 24.5。
+
+### 24.4 测试
+
+- `tests/projects/project_scan_sync_test.php`：重来时留下上一代、响应说明是哪一代；命中 / 修改时间变了 / 大小变了 / 上一轮没登记 / 没见过 / 文件不是 `ready`；一批超过 200 个路径分块查；`previous` 是当前轮、格式不对、`snapshot` 不是当前草稿、空批次、超过 500、格式不对、路径不合法都拒绝；核对不写记录；沿用来的 `file_id` 可以直接登记；发布删掉这一代；只留一代（上上轮删掉）；72 小时清理和关闭共享后全清；原有 begin → init / complete → entries → commit 流程不变。
+- `internal/pmcloud`：`TestScanBeginReportsFileCount`（带 `previous`）、`TestScanReuse`（请求内容、数量不对、空批、超过 500、404 不是 `SCAN_CHANGED`、少答报错）。
+- `cmd/storaged`：`TestScanCloudRestartReusesRegisteredEntries`（假网站按网站同样的规则留一代）。单线程传 9 个文件，第 9 个登记失败这一轮作废（8 个已登记）；重来前把登记过的前两个换成同样长度、同样修改时间的内容（储存端要是再去读，校验值就对不上、得重传），第三个只改修改时间，再加一个新文件。三种情况：有接口（只读改过修改时间的那一个，10 个文件 3 批核对、不重传、文件标识不变）；网站没有接口（10 个都按原来的办法，换过内容的两个重传，其余按校验值复用）；网站说这一轮作废（报错，不发布、不传）。扫描用例另跑过 `-race`。
+
+### 24.5 发布和实测
+
+**候选包（未发布）。** 功能目录 `_dev/projects-scan-reuse.ug9D6BOC`，流程同 CS1.0.48：构建（27 个包的测试全过，含候选目录里的 `TestWebsiteKeepsMovePerm` 和 jsdom 页面测试）→ Wine 静默安装（断网的网络命名空间里）→ `cmp` 装出来的 `PinmingProjectsStorage.exe` 和构建产物一致 → PE 版本号 `CS1.0.49`、新代码的标记（`scan/reuse`、`json:"file_ids"`、`json:"previous"`）在里面而 CS1.0.48 里没有。安装包 `测试版-XT项目管理-储存端-Setup-CS1.0.49.exe`，9,297,707 字节，SHA-256 `eca47989978d9702e1a89389819ed082bbf0c32fcedfb23496f57f1cd0bcfa6f`。
+
+**约定对过一遍。** Go 测试用的是假网站、PHP 测试用的是假客户端，所以另做了一次真实对真实：本地起一个 PHP 桥（`contract-bridge.php`，直接调线上目录里的 `ScanCloudActions`），真实的 `pmcloud.Storage` 客户端（`contract-client_test.go.txt`）对着它走了一遍：重来后 `previous` 是上一轮、`scan/reuse` 只对没变的那个命中、`c.pdf` 按校验值直接复用、沿用来的 `file_id` 能登记、发布后只留发布的那一代、再拿作废的批次核对得到 `SCAN_CHANGED`。
+
+**发布。** 2026-12-03 05:47:38 发布到测试版（用户确认后）：`publish-storage.py` 核对安装包哈希、两个发布源，用户端仍是 CS1.0.51，未登录下载 401；记录在功能目录的 `release-record.json`。

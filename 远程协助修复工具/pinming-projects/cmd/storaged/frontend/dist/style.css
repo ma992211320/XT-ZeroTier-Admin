@@ -437,6 +437,36 @@ div.acts {
 .perm-table { width: 100%; }
 .perm-table th, .perm-table td { padding: 7px 6px; }
 .perm-sum { color: var(--text); line-height: 1.55; word-break: break-word; }
+.device-name-cell { overflow-wrap: anywhere; }
+.device-label[aria-describedby] { cursor: help; }
+.device-label:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; border-radius: 2px; }
+.device-zt-name { color: var(--muted); }
+.device-remark-tip {
+  position: fixed;
+  z-index: 61;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 12px));
+  max-height: calc(100vh - 12px);
+  overflow: hidden;
+  padding: 9px 12px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(31, 39, 51, .12);
+  pointer-events: none;
+  font-size: 12px;
+}
+.device-remark-tip dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 0; }
+.device-remark-tip dt { color: var(--muted); }
+.device-remark-tip dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.device-remark-tip .remark-other { display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
+.device-remark-form { display: grid; gap: 10px; }
+.device-remark-form label { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 8px; align-items: start; }
+.device-remark-form label > span { padding-top: 5px; }
+.device-remark-form input, .device-remark-form textarea { width: 100%; min-width: 0; }
+.device-remark-form input[type=tel], .device-remark-form textarea { color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+.device-remark-form textarea { resize: vertical; }
 
 .toast {
   position: fixed;
@@ -473,6 +503,13 @@ div.acts {
 .plan-price { margin-top: 4px; font-size: 18px; color: var(--brand); font-weight: 700; }
 .plan-price small { font-size: 12px; font-weight: 400; color: var(--muted); }
 .plan-price s { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+
+#trafficPlans { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+#trafficPlans:empty { display: none; }
+#trafficPlans .plan-gb { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.traffic-actions { margin-top: 8px; gap: 6px; }
+#trafficRenewal { margin-top: 10px; }
+#trafficHint { margin: 8px 0 0; }
 
 .place-doctor {
   margin: 10px 0 0;

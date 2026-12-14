@@ -34,11 +34,11 @@ type UploadDest struct {
 
 // Backend 用户端已有的浏览与传输能力。
 type Backend interface {
-	Shares() ([]proto.Share, error)
+	Shares(ctx context.Context) ([]proto.Share, error)
 	Projects(shareID string) ([]proto.Project, error)
 	Files(projectID, category, relDir string) ([]proto.FileItem, error)
 	MkdirCategory(projectID, category, relDir, name string) error
-	ScanList(shareID, rel string) ([]proto.ScanEntry, error)
+	ScanList(ctx context.Context, shareID, rel string) ([]proto.ScanEntry, error)
 	ScanMkdir(shareID, rel, name string) error
 	ScanRename(shareID, rel, oldName, newName string) error
 	ScanDelete(id string) error
@@ -54,18 +54,22 @@ type Backend interface {
 type FS struct {
 	Backend Backend
 
-	mu       sync.Mutex
-	shares   []proto.Share
-	sharesAt time.Time
-	projects map[string]projCache
-	files    map[string]fileCache
-	scans    map[string]scanCache
-	cacheTTL time.Duration
+	mu              sync.Mutex
+	shares          []proto.Share
+	sharesAt        time.Time
+	projects        map[string]projCache
+	files           map[string]fileCache
+	scans           map[string]scanCache
+	cacheTTL        time.Duration
+	routeSeen       bool
+	cloudRoute      bool
+	routeGeneration uint64
 }
 
 type scanCache struct {
-	at   time.Time
-	list []proto.ScanEntry
+	at     time.Time
+	list   []proto.ScanEntry
+	byName map[string]proto.ScanEntry
 }
 
 type projCache struct {
@@ -124,13 +128,13 @@ type node struct {
 	exists   bool
 }
 
-func (fs *FS) resolve(name string) (node, error) {
+func (fs *FS) resolve(ctx context.Context, name string) (node, error) {
 	parts := splitPath(name)
 	n := node{kind: kindRoot, name: "/", exists: true}
 	if len(parts) == 0 {
 		return n, nil
 	}
-	shares, err := fs.listShares()
+	shares, err := fs.listShares(ctx)
 	if err != nil {
 		return n, err
 	}
@@ -143,7 +147,7 @@ func (fs *FS) resolve(name string) (node, error) {
 		return n, nil
 	}
 	if sh.Kind == "scan" {
-		return fs.resolveScan(name, sh, parts[1:])
+		return fs.resolveScan(ctx, name, sh, parts[1:])
 	}
 	projs, err := fs.listProjects(sh.ID)
 	if err != nil {
@@ -234,15 +238,15 @@ func (fs *FS) resolveProject(name string, sh proto.Share, p proto.Project, rest 
 	return n, nil
 }
 
-func (fs *FS) resolveScan(name string, sh proto.Share, parts []string) (node, error) {
+func (fs *FS) resolveScan(ctx context.Context, name string, sh proto.Share, parts []string) (node, error) {
 	n := node{kind: kindScanDir, name: sh.Name, share: sh, exists: true, scanRel: ""}
 	rel := ""
 	for i, part := range parts {
-		ents, err := fs.listScan(sh.ID, rel)
+		ents, err := fs.listScan(ctx, sh.ID, rel)
 		if err != nil {
 			return n, err
 		}
-		ent, ok := findScan(ents, part)
+		ent, ok := ents.byName[part]
 		last := i == len(parts)-1
 		child := part
 		if rel != "" {
@@ -275,35 +279,52 @@ func (fs *FS) resolveScan(name string, sh proto.Share, parts []string) (node, er
 	return n, nil
 }
 
-func findScan(list []proto.ScanEntry, name string) (proto.ScanEntry, bool) {
-	for _, e := range list {
-		if e.Name == name {
-			return e, true
+func (fs *FS) listScan(ctx context.Context, shareID, rel string) (scanCache, error) {
+	if err := ctx.Err(); err != nil {
+		return scanCache{}, err
+	}
+	key := shareID + "\x00" + rel
+	snapshot, _ := ctx.Value(propfindKey{}).(*propfindSnapshot)
+	if snapshot != nil {
+		if listing, ok := snapshot.scans[key]; ok {
+			return listing, nil
 		}
 	}
-	return proto.ScanEntry{}, false
+	listing, err := fs.loadScan(ctx, key, shareID, rel)
+	if err == nil && snapshot != nil {
+		snapshot.scans[key] = listing
+	}
+	return listing, err
 }
 
-func (fs *FS) listScan(shareID, rel string) ([]proto.ScanEntry, error) {
-	key := shareID + "\x00" + rel
+func (fs *FS) loadScan(ctx context.Context, key, shareID, rel string) (scanCache, error) {
+	generation := fs.refreshPlaceRoute()
 	fs.mu.Lock()
-	if c, ok := fs.scans[key]; ok && fs.cacheTTL > 0 && time.Since(c.at) < fs.cacheTTL {
-		out := c.list
+	if c, ok := fs.scans[key]; ok && !fs.cloudRoute && fs.cacheTTL > 0 && time.Since(c.at) < fs.cacheTTL {
 		fs.mu.Unlock()
-		return out, nil
+		return c, nil
 	}
 	fs.mu.Unlock()
-	list, err := fs.Backend.ScanList(shareID, rel)
+	list, err := fs.Backend.ScanList(ctx, shareID, rel)
 	if err != nil {
-		return nil, err
+		return scanCache{}, err
 	}
-	if list == nil {
-		list = []proto.ScanEntry{}
+	byName := make(map[string]proto.ScanEntry, len(list))
+	for _, ent := range list {
+		byName[ent.Name] = ent
 	}
+	listing := scanCache{at: time.Now(), list: list, byName: byName}
 	fs.mu.Lock()
-	fs.scans[key] = scanCache{at: time.Now(), list: list}
+	for k, cached := range fs.scans {
+		if listing.at.Sub(cached.at) >= fs.cacheTTL {
+			delete(fs.scans, k)
+		}
+	}
+	if fs.routeGeneration == generation && !fs.cloudRoute {
+		fs.scans[key] = listing
+	}
 	fs.mu.Unlock()
-	return list, nil
+	return listing, nil
 }
 
 func (fs *FS) invalidateScan(shareID, rel string) {
@@ -366,15 +387,28 @@ func hasCategory(p proto.Project, cat string) bool {
 	return false
 }
 
-func (fs *FS) listShares() ([]proto.Share, error) {
+func (fs *FS) listShares(ctx context.Context) ([]proto.Share, error) {
+	snapshot, _ := ctx.Value(propfindKey{}).(*propfindSnapshot)
+	if snapshot != nil && snapshot.shares != nil {
+		return snapshot.shares, nil
+	}
+	list, err := fs.loadShares(ctx)
+	if err == nil && snapshot != nil {
+		snapshot.shares = list
+	}
+	return list, err
+}
+
+func (fs *FS) loadShares(ctx context.Context) ([]proto.Share, error) {
+	generation := fs.refreshPlaceRoute()
 	fs.mu.Lock()
-	if fs.cacheTTL > 0 && time.Since(fs.sharesAt) < fs.cacheTTL && fs.shares != nil {
+	if !fs.cloudRoute && fs.cacheTTL > 0 && time.Since(fs.sharesAt) < fs.cacheTTL && fs.shares != nil {
 		out := fs.shares
 		fs.mu.Unlock()
 		return out, nil
 	}
 	fs.mu.Unlock()
-	list, err := fs.Backend.Shares()
+	list, err := fs.Backend.Shares(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -382,8 +416,10 @@ func (fs *FS) listShares() ([]proto.Share, error) {
 		list = []proto.Share{}
 	}
 	fs.mu.Lock()
-	fs.shares = list
-	fs.sharesAt = time.Now()
+	if fs.routeGeneration == generation && !fs.cloudRoute {
+		fs.shares = list
+		fs.sharesAt = time.Now()
+	}
 	fs.mu.Unlock()
 	return list, nil
 }
@@ -469,8 +505,8 @@ func fileMeta(f proto.FileItem, writable bool) os.FileInfo {
 }
 
 // Stat 查路径。
-func (fs *FS) Stat(_ context.Context, name string) (os.FileInfo, error) {
-	n, err := fs.resolve(name)
+func (fs *FS) Stat(ctx context.Context, name string) (os.FileInfo, error) {
+	n, err := fs.resolve(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -491,11 +527,11 @@ func (fs *FS) Stat(_ context.Context, name string) (os.FileInfo, error) {
 }
 
 // Mkdir 扫描共享或项目分类下允许建文件夹。
-func (fs *FS) Mkdir(_ context.Context, name string, _ os.FileMode) error {
+func (fs *FS) Mkdir(ctx context.Context, name string, _ os.FileMode) error {
 	if IsJunk(path.Base(name)) {
 		return nil
 	}
-	n, err := fs.resolve(path.Dir(name))
+	n, err := fs.resolve(ctx, path.Dir(name))
 	if err != nil {
 		return err
 	}
@@ -534,11 +570,11 @@ func (fs *FS) Mkdir(_ context.Context, name string, _ os.FileMode) error {
 }
 
 // Rename 扫描共享或项目内允许改当前层文件或文件夹名。禁止改共享名、项目名。
-func (fs *FS) Rename(_ context.Context, oldName, newName string) error {
+func (fs *FS) Rename(ctx context.Context, oldName, newName string) error {
 	if path.Dir(oldName) != path.Dir(newName) {
 		return &os.PathError{Op: "rename", Path: oldName, Err: os.ErrPermission}
 	}
-	n, err := fs.resolve(oldName)
+	n, err := fs.resolve(ctx, oldName)
 	if err != nil {
 		return err
 	}
@@ -571,12 +607,12 @@ func (fs *FS) Rename(_ context.Context, oldName, newName string) error {
 }
 
 // RemoveAll 项目共享可删根目录或分类里的文件与文件夹；扫描共享可删文件或空目录。
-func (fs *FS) RemoveAll(_ context.Context, name string) error {
+func (fs *FS) RemoveAll(ctx context.Context, name string) error {
 	base := path.Base(name)
 	if IsJunk(base) {
 		return nil
 	}
-	n, err := fs.resolve(name)
+	n, err := fs.resolve(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -594,11 +630,11 @@ func (fs *FS) RemoveAll(_ context.Context, name string) error {
 			if parent == "." || parent == "/" {
 				parent = ""
 			}
-			ents, err := fs.listScan(n.share.ID, parent)
+			ents, err := fs.listScan(ctx, n.share.ID, parent)
 			if err != nil {
 				return err
 			}
-			if ent, ok := findScan(ents, n.name); ok {
+			if ent, ok := ents.byName[n.name]; ok {
 				id = ent.ID
 			}
 		}
@@ -681,16 +717,14 @@ func (fs *FS) OpenFile(ctx context.Context, name string, flag int, _ os.FileMode
 		return nil, &os.PathError{Op: "open", Path: name, Err: os.ErrNotExist}
 	}
 
-	n, err := fs.resolve(name)
+	n, err := fs.resolve(ctx, name)
 	if err != nil {
 		return nil, err
 	}
 	if n.kind != kindFile {
-		kids, err := fs.children(n)
-		if err != nil {
-			return nil, err
-		}
-		return newDir(n.name, kids), nil
+		return newDir(n.name, func() ([]os.FileInfo, error) {
+			return fs.children(ctx, n)
+		}), nil
 	}
 	if creating {
 		if !n.share.CanUpload {
@@ -707,10 +741,10 @@ func (fs *FS) OpenFile(ctx context.Context, name string, flag int, _ os.FileMode
 	return fs.openRead(ctx, n)
 }
 
-func (fs *FS) children(n node) ([]os.FileInfo, error) {
+func (fs *FS) children(ctx context.Context, n node) ([]os.FileInfo, error) {
 	switch n.kind {
 	case kindRoot:
-		shares, err := fs.listShares()
+		shares, err := fs.listShares(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -721,7 +755,7 @@ func (fs *FS) children(n node) ([]os.FileInfo, error) {
 		return out, nil
 	case kindShare:
 		if n.share.Kind == "scan" {
-			return fs.scanChildren(n.share, "")
+			return fs.scanChildren(ctx, n.share, "")
 		}
 		projs, err := fs.listProjects(n.share.ID)
 		if err != nil {
@@ -776,7 +810,7 @@ func (fs *FS) children(n node) ([]os.FileInfo, error) {
 		}
 		return out, nil
 	case kindScanDir:
-		return fs.scanChildren(n.share, n.scanRel)
+		return fs.scanChildren(ctx, n.share, n.scanRel)
 	case kindCategory:
 		items, err := fs.listFiles(n.project.ID, n.category, n.relDir)
 		if err != nil {
@@ -799,13 +833,13 @@ func (fs *FS) children(n node) ([]os.FileInfo, error) {
 	}
 }
 
-func (fs *FS) scanChildren(sh proto.Share, rel string) ([]os.FileInfo, error) {
-	ents, err := fs.listScan(sh.ID, rel)
+func (fs *FS) scanChildren(ctx context.Context, sh proto.Share, rel string) ([]os.FileInfo, error) {
+	ents, err := fs.listScan(ctx, sh.ID, rel)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]os.FileInfo, 0, len(ents))
-	for _, e := range ents {
+	out := make([]os.FileInfo, 0, len(ents.list))
+	for _, e := range ents.list {
 		if IsJunk(e.Name) {
 			continue
 		}

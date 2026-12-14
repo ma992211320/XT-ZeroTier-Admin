@@ -4,6 +4,7 @@ package winplace
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -49,62 +50,117 @@ func saveState(st placeState) {
 func ParkAll(exePath string) error {
 	opMu.Lock()
 	defer opMu.Unlock()
-	if loadState().Mode == "parked" {
-		return nil
+	parkLegacy := loadState().Mode != "parked"
+	err := parkShortcuts(exePath, func(it marked) bool {
+		return it.Scope == "" && parkLegacy || it.Scope != "" && it.Live
+	})
+	if err == nil && parkLegacy {
+		saveState(placeState{Mode: "parked"})
 	}
+	return err
+}
+
+// ParkScoped leaves one storage's shortcuts in place and points them to the local placeholders.
+func ParkScoped(scope, exePath string) error {
+	if strings.TrimSpace(scope) == "" {
+		return fmt.Errorf("缺少储存端标识")
+	}
+	opMu.Lock()
+	defer opMu.Unlock()
+	return parkShortcuts(exePath, func(it marked) bool { return it.Scope == scope && it.Live })
+}
+
+func parkShortcuts(exePath string, match func(marked) bool) error {
 	list, err := listMarked()
 	if err != nil {
 		return err
 	}
+	changed := false
+	var errs []error
 	for _, it := range list {
-		if err := writePlaceholder(it.Name, exePath); err != nil {
-			return err
+		if !match(it) || !ownsShortcut(it.dir, it.shortcutMarker) {
+			continue
 		}
-		if err := writeFolderShortcut(it.dir, it.Name, it.ID, placeholderDir(it.Name)); err != nil {
-			return err
+		target := shortcutPlaceholder(it.shortcutMarker)
+		if err := writePlaceholder(target, exePath); err != nil {
+			errs = append(errs, err)
+			continue
 		}
+		it.Live = false
+		if err := writeFolderShortcut(it.dir, it.shortcutMarker, target); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		changed = true
 	}
-	saveState(placeState{Mode: "parked"})
-	notifyShell()
-	return nil
+	if changed {
+		notifyShell()
+	}
+	return errors.Join(errs...)
 }
 
 // Sync 按当前共享列表创建/更新入口。port>0 时指向本机 WebDAV UNC。
 func Sync(shares []Place, port int, exePath string) error {
 	opMu.Lock()
 	defer opMu.Unlock()
-	_ = EnsureWebClient()
-	wanted := map[string]Place{}
-	for _, sh := range shares {
-		if strings.TrimSpace(sh.Name) == "" || sh.ID == "" {
-			continue
-		}
-		wanted[sh.ID] = sh
-		if err := writePlaceholder(sh.Name, exePath); err != nil {
-			return err
-		}
-		dir := filepath.Join(networkShortcutsDir(), ShortcutName(sh.Name))
-		target := placeholderDir(sh.Name)
-		if port > 0 {
-			target = LiveUNC(port, sh.Name)
-		}
-		if err := writeFolderShortcut(dir, sh.Name, sh.ID, target); err != nil {
-			return err
-		}
+	if err := syncShortcuts("", "", shares, port, exePath); err != nil {
+		return err
 	}
+	saveState(placeState{Mode: "live", Port: port})
+	return nil
+}
+
+// SyncScoped creates, updates, and prunes shortcuts belonging to one storage only.
+func SyncScoped(scope, storageName string, shares []Place, port int, exePath string) error {
+	if strings.TrimSpace(scope) == "" {
+		return fmt.Errorf("缺少储存端标识")
+	}
+	opMu.Lock()
+	defer opMu.Unlock()
+	return syncShortcuts(scope, storageName, shares, port, exePath)
+}
+
+func syncShortcuts(scope, storageName string, shares []Place, port int, exePath string) error {
 	existing, err := listMarked()
 	if err != nil {
 		return err
 	}
-	for _, it := range existing {
-		if _, ok := wanted[it.ID]; ok {
+	if len(shares) != 0 && port > 0 {
+		_ = EnsureWebClient()
+	}
+	wanted := make(map[string]bool, len(shares))
+	written := make(map[string]bool, len(shares))
+	for _, sh := range shares {
+		if strings.TrimSpace(sh.Name) == "" || sh.ID == "" || wanted[sh.ID] {
 			continue
 		}
-		_ = os.RemoveAll(it.dir)
+		wanted[sh.ID] = true
+		mark := shortcutMarker{ID: sh.ID, Name: sh.Name, Scope: scope, Live: port > 0}
+		target := shortcutPlaceholder(mark)
+		if err := writePlaceholder(target, exePath); err != nil {
+			return err
+		}
+		name := ShortcutName(sh.Name)
+		if scope != "" {
+			name = scopedShortcutName(scope, storageName, sh)
+		}
+		if port > 0 {
+			target = LiveUNC(port, sh.Name)
+			if scope != "" {
+				target = scopedLiveUNC(port, scope, sh.Name)
+			}
+		}
+		dir, err := syncFolderShortcut(name, mark, target)
+		if err != nil {
+			return err
+		}
+		written[dir] = true
 	}
-	saveState(placeState{Mode: "live", Port: port})
-	notifyShell()
-	return nil
+	removed, err := removeShortcuts(existing, func(it marked) bool { return it.Scope == scope && !written[it.dir] })
+	if removed || len(written) != 0 {
+		notifyShell()
+	}
+	return err
 }
 
 // RemoveOurs 用户关掉「在此电脑显示」时删掉我们建的入口。
@@ -115,18 +171,57 @@ func RemoveOurs() error {
 	if err != nil {
 		return err
 	}
-	if len(list) == 0 && loadState().Mode == "parked" {
-		return nil
+	changed, err := removeShortcuts(list, func(marked) bool { return true })
+	if err == nil {
+		saveState(placeState{Mode: "parked"})
 	}
+	if changed {
+		notifyShell()
+	}
+	return err
+}
+
+// RemoveScoped removes only shortcuts for the indicated storage.
+func RemoveScoped(scope string) error {
+	if strings.TrimSpace(scope) == "" {
+		return fmt.Errorf("缺少储存端标识")
+	}
+	return removeScope(scope)
+}
+
+// RemoveLegacy removes only pre-multi-storage shortcuts after migration has succeeded.
+func RemoveLegacy() error {
+	return removeScope("")
+}
+
+func removeScope(scope string) error {
+	opMu.Lock()
+	defer opMu.Unlock()
+	list, err := listMarked()
+	if err != nil {
+		return err
+	}
+	changed, err := removeShortcuts(list, func(it marked) bool { return it.Scope == scope })
+	if changed {
+		notifyShell()
+	}
+	return err
+}
+
+func removeShortcuts(list []marked, match func(marked) bool) (bool, error) {
+	changed := false
+	var errs []error
 	for _, it := range list {
-		_ = os.RemoveAll(it.dir)
+		if !match(it) || !ownsShortcut(it.dir, it.shortcutMarker) {
+			continue
+		}
+		if err := os.RemoveAll(it.dir); err != nil {
+			errs = append(errs, err)
+		} else {
+			changed = true
+		}
 	}
-	saveState(placeState{Mode: "parked"})
-	if len(list) == 0 {
-		return nil
-	}
-	notifyShell()
-	return nil
+	return changed, errors.Join(errs...)
 }
 
 // OpenThisPC 打开「此电脑」。
@@ -163,9 +258,8 @@ func RaiseSizeLimit() error {
 }
 
 type marked struct {
-	ID   string
-	Name string
-	dir  string
+	shortcutMarker
+	dir string
 }
 
 func listMarked() ([]marked, error) {
@@ -186,34 +280,16 @@ func listMarked() ([]marked, error) {
 			continue
 		}
 		dir := filepath.Join(root, e.Name())
-		id, name, ok := readMarker(filepath.Join(dir, MarkerName))
+		mark, ok := readMarker(filepath.Join(dir, MarkerName))
 		if !ok {
 			continue
 		}
-		out = append(out, marked{ID: id, Name: name, dir: dir})
+		out = append(out, marked{shortcutMarker: mark, dir: dir})
 	}
 	return out, nil
 }
 
-func readMarker(path string) (id, name string, ok bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", "", false
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if v, found := strings.CutPrefix(line, "id="); found {
-			id = strings.TrimSpace(v)
-		}
-		if v, found := strings.CutPrefix(line, "name="); found {
-			name = strings.TrimSpace(v)
-		}
-	}
-	return id, name, id != "" && name != ""
-}
-
-func writePlaceholder(shareName, exePath string) error {
-	dir := placeholderDir(shareName)
+func writePlaceholder(dir, exePath string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -232,32 +308,67 @@ func writePlaceholder(shareName, exePath string) error {
 	return nil
 }
 
-func writeFolderShortcut(dir, shareName, shareID, target string) error {
+func syncFolderShortcut(name string, mark shortcutMarker, target string) (string, error) {
 	root := networkShortcutsDir()
 	if root == "" {
-		return fmt.Errorf("找不到网络位置目录")
+		return "", fmt.Errorf("找不到网络位置目录")
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
+		return "", err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	dir, owned, err := selectShortcutDir(root, name, mark)
+	if err != nil {
+		return "", err
 	}
+	if owned {
+		return dir, writeFolderShortcut(dir, mark, target)
+	}
+	staged, err := os.MkdirTemp(root, ".xt-place-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(staged)
+	if err := writeFolderShortcut(staged, mark, target); err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		return "", fmt.Errorf("网络位置已被占用：%s", filepath.Base(dir))
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.Rename(staged, dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func writeFolderShortcut(dir string, mark shortcutMarker, target string) error {
 	ini := "[.ShellClassInfo]\r\nCLSID2={0AFACED1-E828-11D1-9187-B532F1E9575D}\r\nFlags=2\r\n"
 	iniPath := filepath.Join(dir, "desktop.ini")
 	_ = windows.SetFileAttributes(wide(iniPath), windows.FILE_ATTRIBUTE_NORMAL)
 	if err := os.WriteFile(iniPath, []byte(ini), 0o644); err != nil {
 		return err
 	}
+	markerPath := filepath.Join(dir, MarkerName)
+	_ = windows.SetFileAttributes(wide(markerPath), windows.FILE_ATTRIBUTE_NORMAL)
+	defer windows.SetFileAttributes(wide(markerPath), windows.FILE_ATTRIBUTE_HIDDEN)
+	markingLive := mark.Scope != "" && mark.Live
+	// Mark live shortcuts before exposing a live link. Leave the live marker
+	// intact when parking until the link has successfully been redirected.
+	if markingLive {
+		if err := writeMarker(markerPath, mark); err != nil {
+			return err
+		}
+	}
 	if err := writeShortcut(filepath.Join(dir, "target.lnk"), target); err != nil {
 		return err
 	}
-	mark := "id=" + shareID + "\nname=" + shareName + "\n"
-	if err := os.WriteFile(filepath.Join(dir, MarkerName), []byte(mark), 0o644); err != nil {
-		return err
+	if !markingLive {
+		if err := writeMarker(markerPath, mark); err != nil {
+			return err
+		}
 	}
 	_ = windows.SetFileAttributes(wide(iniPath), windows.FILE_ATTRIBUTE_HIDDEN|windows.FILE_ATTRIBUTE_SYSTEM)
-	_ = windows.SetFileAttributes(wide(filepath.Join(dir, MarkerName)), windows.FILE_ATTRIBUTE_HIDDEN)
 	_ = windows.SetFileAttributes(wide(dir), windows.FILE_ATTRIBUTE_SYSTEM)
 	return nil
 }

@@ -1,0 +1,21 @@
+[Unit]
+Description=XT Monitor camera relay
+After=network.target
+
+[Service]
+Type=simple
+User=www
+Group=www
+ExecStart=/usr/bin/python3 /usr/local/lib/xt-monitor-media-relay.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+MemoryMax=128M
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

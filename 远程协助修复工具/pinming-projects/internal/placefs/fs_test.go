@@ -3,6 +3,7 @@ package placefs
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,9 +32,10 @@ type mock struct {
 	renames     []string
 	fileRenames []string
 	rangeAt     []int64
+	scanLists   []string
 }
 
-func (m *mock) Shares() ([]proto.Share, error) { return m.shares, nil }
+func (m *mock) Shares(context.Context) ([]proto.Share, error) { return m.shares, nil }
 func (m *mock) Projects(id string) ([]proto.Project, error) {
 	return m.projects[id], nil
 }
@@ -55,7 +57,8 @@ func (m *mock) MkdirCategory(pid, cat, rel, name string) error {
 	m.files[key] = append(m.files[key], proto.FileItem{ID: "d-" + name, Name: name, IsDir: true})
 	return nil
 }
-func (m *mock) ScanList(shareID, rel string) ([]proto.ScanEntry, error) {
+func (m *mock) ScanList(_ context.Context, shareID, rel string) ([]proto.ScanEntry, error) {
+	m.scanLists = append(m.scanLists, rel)
 	return m.scans[shareID+"|"+rel], nil
 }
 func (m *mock) ScanMkdir(shareID, rel, name string) error {
@@ -318,6 +321,54 @@ func TestWebDAVPropfindAndGet(t *testing.T) {
 	}
 }
 
+func TestWebDAVScanPropfindOnlyReadsDirectoryMetadata(t *testing.T) {
+	fs, m := testFS() // Cross-request caching is disabled in this fixture.
+	const fileCount = 5001
+	for i := 0; i < fileCount; i++ {
+		name := fmt.Sprintf("档案-%05d.xt_unknown_type", i)
+		m.scans["s3|扫描文件"] = append(m.scans["s3|扫描文件"], proto.ScanEntry{
+			Name: name, ID: name, Size: 3, ModTime: "2026-09-07 10:00:00",
+		})
+	}
+	m.scans["s3|扫描文件"] = append(m.scans["s3|扫描文件"], proto.ScanEntry{Name: "下一级", IsDir: true})
+	m.content["档案-05000.xt_unknown_type"] = []byte("xyz")
+	h := networkPlaceHandler(&webdav.Handler{FileSystem: fs, LockSystem: webdav.NewMemLS()})
+
+	for _, tc := range []struct {
+		depth     string
+		responses int
+		lists     string
+	}{
+		{"0", 1, ""},
+		{"1", fileCount + 3, ",扫描文件"},
+	} {
+		m.scanLists = nil
+		req := httptest.NewRequest("PROPFIND", "/智谷扫描文件/扫描文件", nil)
+		req.Header.Set("Depth", tc.depth)
+		resp := httptest.NewRecorder()
+		h.ServeHTTP(resp, req)
+		if count := strings.Count(resp.Body.String(), "<D:response>"); resp.Code != http.StatusMultiStatus || count != tc.responses {
+			t.Fatalf("Depth %s: HTTP %d, %d responses, want %d", tc.depth, resp.Code, count, tc.responses)
+		}
+		if got := strings.Join(m.scanLists, ","); got != tc.lists || len(m.scanLists) != strings.Count(tc.lists, ",")+1 {
+			t.Fatalf("Depth %s: unexpected directory requests %q", tc.depth, m.scanLists)
+		}
+	}
+	const filePath = "/智谷扫描文件/扫描文件/档案-05000.xt_unknown_type"
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, httptest.NewRequest(http.MethodHead, filePath, nil))
+	if resp.Code != http.StatusOK || resp.Header().Get("Content-Length") != "3" || len(m.rangeAt) != 0 {
+		t.Fatalf("metadata requests: HEAD HTTP %d, headers %v, file reads %v", resp.Code, resp.Header(), m.rangeAt)
+	}
+	req := httptest.NewRequest(http.MethodGet, filePath, nil)
+	req.Header.Set("Range", "bytes=1-")
+	resp = httptest.NewRecorder()
+	h.ServeHTTP(resp, req)
+	if resp.Code != http.StatusPartialContent || resp.Body.String() != "yz" || len(m.rangeAt) != 1 || m.rangeAt[0] != 1 {
+		t.Fatalf("open after listing: HTTP %d, body %q, offsets %v", resp.Code, resp.Body.String(), m.rangeAt)
+	}
+}
+
 func TestUploadUsesTempName(t *testing.T) {
 	// 关闭时把临时文件改成真实文件名再上传，UploadFile 用 basename
 	dir := t.TempDir()
@@ -552,7 +603,7 @@ func TestBusinessTypeTree(t *testing.T) {
 	if _, err := fs.Stat(ctx, "/示例公司甲/概算审核"); err == nil {
 		t.Fatal("没有项目的业务类型不应出现")
 	}
-	kids, err := fs.children(node{kind: kindShare, share: m.shares[3], exists: true})
+	kids, err := fs.children(context.Background(), node{kind: kindShare, share: m.shares[3], exists: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,3 +622,53 @@ func TestBusinessTypeTree(t *testing.T) {
 }
 
 var _ webdav.FileSystem = (*FS)(nil)
+
+func TestScopedWebDAVRejectsOtherStoragesOnSamePort(t *testing.T) {
+	backend := &mock{shares: []proto.Share{{ID: "same-id", Name: "shared"}}}
+	srv, err := StartScoped(backend, "/xt-storage-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	for path, want := range map[string]int{
+		"/":                           http.StatusMultiStatus,
+		"/xt-storage-a/":              http.StatusMultiStatus,
+		"/xt-storage-a/shared/":       http.StatusMultiStatus,
+		"/xt-storage-b/shared/":       http.StatusNotFound,
+		"/xt-storage-a-other/shared/": http.StatusNotFound,
+		"/shared/":                    http.StatusNotFound,
+	} {
+		req, err := http.NewRequest("PROPFIND", "http://"+srv.Addr()+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Depth", "0")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s returned %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+}
+
+func TestScopedWebDAVCanExceedPreferredPortRange(t *testing.T) {
+	ports := make(map[int]bool)
+	for i := 0; i <= PortLast-DefaultPort+1; i++ {
+		srv, err := StartScoped(&mock{}, fmt.Sprintf("/xt-storage-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = srv.Close() })
+		port := srv.Port()
+		if ports[port] {
+			t.Fatalf("port %d reused by a live storage", port)
+		}
+		ports[port] = true
+		if i == PortLast-DefaultPort+1 && port >= DefaultPort && port <= PortLast {
+			t.Fatalf("expected an additional port outside the preferred range, got %d", port)
+		}
+	}
+}

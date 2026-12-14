@@ -48,6 +48,7 @@ func main() {
 		update.WaitForPredecessor(pid, update.MutexClient)
 	}
 	winui.AppendLog(logPath, "界面启动 v"+AppVersion)
+	cleanConnectionLogs()
 	pmclient.AppVersion = AppVersion
 	update.CleanupOldExe()
 

@@ -32,7 +32,7 @@ func TestFileMenuOpenForFolders(t *testing.T) {
 	for _, m := range acts {
 		got = append(got, m[1])
 	}
-	want := []string{"open", "mkdir", "refresh", "zip", "preview", "rename", "download", "delete"}
+	want := []string{"open", "open-local", "mkdir", "refresh", "zip", "sync", "open-local-file", "reveal-local-file", "preview", "rename", "download", "delete"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("fileMenu 顺序: got %v want %v", got, want)
 	}
@@ -224,7 +224,7 @@ func TestOfflineMaskAndConnDot(t *testing.T) {
 	for _, s := range []string{
 		`function applyConnUI(`,
 		`function setOfflineMask(`,
-		`dot.className = 'dot offline'`,
+		`access === 'denied' ? 'offline' : 'wait'`,
 		`储存端已下线（`,
 		`setOfflineMask(true, '储存端已下线')`,
 	} {

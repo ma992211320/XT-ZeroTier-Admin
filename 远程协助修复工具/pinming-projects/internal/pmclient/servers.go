@@ -49,11 +49,15 @@ func (c *Client) NoteServer(hello proto.DiscoverReply) (changed bool) {
 	}
 	c.cfgMu.Lock()
 	changed = c.cfg.InstallID != "" && c.cfg.InstallID != hello.InstallID
+	if changed && c.session != nil {
+		c.cfgMu.Unlock()
+		return false
+	}
 	dirty := c.cfg.InstallID != hello.InstallID
 	c.cfg.InstallID = hello.InstallID
 	ks := KnownServer{
 		InstallID: hello.InstallID, Name: hello.ServerName,
-		Host: c.cfg.Host, Port: c.cfg.Port, LANAddrs: hello.LANAddrs,
+		Host: c.cfg.Host, Port: c.cfg.Port, LANAddrs: append([]string(nil), hello.LANAddrs...),
 		LastUsed: time.Now().Format("2006-01-02"),
 	}
 	found := false
@@ -73,10 +77,10 @@ func (c *Client) NoteServer(hello proto.DiscoverReply) (changed bool) {
 		c.cfg.Servers = append(c.cfg.Servers, ks)
 		dirty = true
 	}
-	if dirty {
-		_ = SaveConfig(c.cfg)
-	}
 	c.cfgMu.Unlock()
+	if dirty {
+		_ = c.SaveConfig()
+	}
 	if changed {
 		c.resetRoute()
 	}
@@ -88,6 +92,9 @@ func (c *Client) KnownServers() []KnownServer {
 	c.cfgMu.Lock()
 	defer c.cfgMu.Unlock()
 	out := append([]KnownServer(nil), c.cfg.Servers...)
+	for i := range out {
+		out[i].LANAddrs = append([]string(nil), out[i].LANAddrs...)
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].LastUsed > out[j].LastUsed })
 	return out
 }
@@ -100,21 +107,23 @@ func (c *Client) UseServer(ks KnownServer, host string, port int) error {
 	if port == 0 {
 		port = proto.DefaultAPIPort
 	}
+	if c.session != nil {
+		return c.requireSessionEndpoint(host, port, ks.InstallID)
+	}
 	c.cfgMu.Lock()
 	c.cfg.Host, c.cfg.Port = host, port
 	c.cfg.InstallID = ks.InstallID
 	c.cfg.LANAddrs = append([]string(nil), ks.LANAddrs...)
-	err := SaveConfig(c.cfg)
 	c.cfgMu.Unlock()
 	c.resetRoute()
-	return err
+	return c.SaveConfig()
 }
 
 // ForgetServer 从列表里去掉一台（不能去掉当前这台）。
 func (c *Client) ForgetServer(installID string) {
 	c.cfgMu.Lock()
-	defer c.cfgMu.Unlock()
 	if installID == "" || installID == c.cfg.InstallID {
+		c.cfgMu.Unlock()
 		return
 	}
 	kept := c.cfg.Servers[:0]
@@ -124,7 +133,8 @@ func (c *Client) ForgetServer(installID string) {
 		}
 	}
 	c.cfg.Servers = kept
-	_ = SaveConfig(c.cfg)
+	c.cfgMu.Unlock()
+	_ = c.SaveConfig()
 }
 
 // resetRoute 换了储存端：上一台的局域网线路和测速结果全部作废。
