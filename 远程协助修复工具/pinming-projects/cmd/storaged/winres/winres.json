@@ -1,0 +1,52 @@
+{
+  "RT_GROUP_ICON": {
+    "#1": {
+      "0000": [
+        "../../../build/icon.png"
+      ]
+    },
+    "#3": {
+      "0000": [
+        "../../../build/icon.png"
+      ]
+    }
+  },
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": {
+        "identity": {
+          "name": "PinmingProjectsStorage",
+          "version": "1.0.75.0"
+        },
+        "description": "XT项目管理 储存端",
+        "minimum-os": "win7",
+        "execution-level": "as invoker",
+        "dpi-awareness": "per monitor v2",
+        "long-path-aware": true,
+        "use-common-controls-v6": true
+      }
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "fixed": {
+          "file_version": "1.0.75.0",
+          "product_version": "1.0.75.0"
+        },
+        "info": {
+          "0804": {
+            "ProductName": "XT项目管理",
+            "FileDescription": "XT项目管理（储存端服务与设置界面）",
+            "FileVersion": "1.0.75",
+            "ProductVersion": "1.0.75",
+            "OriginalFilename": "PinmingProjectsStorage.exe",
+            "LegalCopyright": "© 2026 XT团队 版权所有。禁止破解、修改授权校验或分发破解版本。",
+            "Comments": "项目文件集中存储，仅在 ZeroTier 内网提供服务",
+            "CompanyName": "XT团队"
+          }
+        }
+      }
+    }
+  }
+}

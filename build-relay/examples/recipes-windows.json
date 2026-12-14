@@ -1,0 +1,11 @@
+{
+  "demo": {"commands": [["{relay}", "demo"]], "timeout_seconds": 60},
+  "remote-windows": {
+    "commands": [["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "{source}/relay-build.ps1", "-OutputDirectory", "{output}", "-Project", "pinming-remote"]],
+    "timeout_seconds": 7200
+  },
+  "projects-windows": {
+    "commands": [["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "{source}/relay-build.ps1", "-OutputDirectory", "{output}", "-Project", "pinming-projects"]],
+    "timeout_seconds": 7200
+  }
+}

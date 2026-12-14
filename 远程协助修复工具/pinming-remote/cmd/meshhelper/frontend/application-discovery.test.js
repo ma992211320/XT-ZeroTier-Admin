@@ -1,0 +1,20 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const make=()=>({value:'',checked:false,children:[],textContent:'',setAttribute(){},replaceChildren(){this.children=[]},appendChild(child){this.children.push(child)}});
+const nodes=new Map(),el=id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)};
+let load,saved;
+const claude='C:\\Users\\demo\\.local\\bin\\claude.exe',node='C:\\Program Files\\nodejs\\node.exe';
+const api={RuleSettings:async()=>({applications:[]}),ApplicationProtectionStatus:async()=>({}),ApplicationRuleHits:async()=>'',BrowserCandidates:async()=>[],SaveApplicationPolicies:async raw=>{saved=JSON.parse(raw);return ''},DiscoverApplications:async()=>({candidates:[{id:'claude',name:'Claude Code',path:claude,source:'用户安装目录',autoSelect:true},{id:'codex',name:'Node.js CLI',path:node,source:'运行中的 CLI',sharedRuntime:true,autoSelect:false}]})};
+vm.runInNewContext(fs.readFileSync(__dirname+'/dist/application-policy.js','utf8'),{document:{getElementById:el,createElement:make},window:{go:{main:{App:api}},addEventListener:(_,fn)=>load=fn},setInterval(){},Date,String,Set});
+(async()=>{
+ await load();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(el('claudePaths').value,claude,'native path automatically found');
+ assert.equal(el('claudeEnabled').checked,false,'discovery must not enable network protection');
+ assert.equal(el('codexPaths').value,'','shared node must not be silently selected');
+ el('claudeEnabled').checked=true;await el('saveAppPolicy').onclick();assert.deepEqual(saved,[{id:'claude',paths:[claude]}]);
+ const option=el('codexCandidates').children[0].children[0];option.checked=true;option.onchange();
+ assert.equal(el('codexEnabled').checked,true);assert.equal(el('codexPaths').value,node);assert.match(el('appPathHint').textContent,/共享运行时/);
+ await el('saveAppPolicy').onclick();assert.equal(saved[1].paths[0],node);
+ const custom='C:\\Portable\\claude.exe';el('claudePaths').value=custom;
+ await el('detectApplications').onclick();assert.equal(el('claudePaths').value,custom,'rescan must preserve existing choices');
+ console.log('application discovery selection and shared-runtime consent passed');
+})().catch(error=>{console.error(error);process.exitCode=1});

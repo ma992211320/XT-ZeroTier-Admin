@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="X-UA-Compatible" content="IE=edge" />
+<title>XT远程打印 · 共享设置（Win7 版）</title>
+<link rel="icon" href="/icon.png" />
+<style>
+  body { margin: 0; background: #f5f7fa; color: #1f2733; font: 14px/1.6 "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 20px; margin: 0 0 4px; color: #1a6fb5; }
+  .sub { color: #6b7785; font-size: 13px; margin-bottom: 16px; }
+  .card { background: #fff; border: 1px solid #e3e8ef; border-radius: 8px; padding: 16px 18px; margin-bottom: 16px; }
+  .card h3 { margin: 0 0 6px; font-size: 15px; }
+  .hint { color: #6b7785; font-size: 13px; margin: 0 0 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: #6b7785; font-weight: normal; padding: 6px 8px; border-bottom: 1px solid #e3e8ef; }
+  td { padding: 7px 8px; border-bottom: 1px solid #f0f3f6; word-break: break-all; }
+  input[type=text] { height: 32px; padding: 0 10px; border: 1px solid #e3e8ef; border-radius: 6px; font: inherit; width: 320px; }
+  .btn { height: 34px; padding: 0 18px; border: 0; border-radius: 6px; background: #1a6fb5; color: #fff; font: inherit; cursor: pointer; }
+  .btn:disabled { background: #a9bdd0; }
+  .link { border: 0; background: none; color: #1a6fb5; cursor: pointer; font: inherit; padding: 0; }
+  .ok { color: #1a7f5a; } .bad { color: #c0392b; } .muted { color: #6b7785; }
+  .msg { min-height: 20px; margin-top: 8px; font-size: 13px; }
+  .row { margin-top: 12px; }
+  .kv span { color: #6b7785; display: inline-block; width: 110px; }
+  label.sw { font-weight: bold; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><img src="/icon.png" alt="" style="width:32px;height:32px;vertical-align:-8px;margin-right:8px" />XT远程打印 · 共享本机打印机</h1>
+  <div class="sub">Win7 版，只负责把本机打印机共享出去。外面要打印的电脑请装普通版 XT远程打印（Win10 及以上）。</div>
+
+  <div class="card">
+    <div class="kv"><span>本机</span><b id="machine">—</b></div>
+    <div class="kv"><span>ZeroTier IP</span><b id="ztAddr">—</b></div>
+    <div class="kv"><span>局域网 IP</span><b id="lanAddr">—</b></div>
+    <div class="kv"><span>版本</span><b id="ver">—</b>
+      &nbsp; <button class="link" id="btnCheck">检查更新</button> <span id="updMsg" class="muted"></span>
+      <button class="btn" id="btnUpd" style="display:none;height:26px;padding:0 10px">立即更新</button>
+    </div>
+    <div class="msg bad" id="err"></div>
+  </div>
+
+  <div class="card" style="border-color:#f0d9a8;background:#fffdf7">
+    <h3>ZeroTier 网络</h3>
+    <p class="hint" id="ztHint">正在检查…</p>
+    <div id="ztForm">
+      <input type="text" id="ztNwid" maxlength="16" placeholder="ZeroTier 网络 ID（16 位）" />
+      <button class="btn" id="btnZt">安装并加入</button>
+    </div>
+    <div class="msg" id="ztMsg"></div>
+  </div>
+
+  <div class="card">
+    <h3>共享本机打印机</h3>
+    <p class="hint">开启后，ZeroTier 网络和局域网里装了 XT远程打印 的电脑就能添加这里勾选的打印机。这台电脑要保持开机；本页面可以关掉，后台服务开机自动运行。</p>
+    <label class="sw"><input type="checkbox" id="shareOn" /> 开启共享</label>
+    <table style="margin-top:10px">
+      <thead><tr><th style="width:44px">共享</th><th>打印机</th><th>驱动</th><th style="width:120px">状态</th></tr></thead>
+      <tbody id="printers"></tbody>
+    </table>
+    <div class="row">
+      <input type="text" id="shareKey" placeholder="访问口令（可不填；填了对方添加时要输入）" />
+      <button class="btn" id="btnSave">保存</button>
+    </div>
+    <div class="msg" id="shareMsg"></div>
+  </div>
+
+  <div class="card">
+    <h3>打印记录</h3>
+    <table>
+      <thead><tr><th style="width:140px">时间</th><th>打印机</th><th>文档</th><th>来自</th><th style="width:90px">大小</th><th style="width:70px">耗时</th><th style="width:110px">结果</th></tr></thead>
+      <tbody id="jobs"></tbody>
+    </table>
+    <p class="hint" style="margin-top:10px">日志目录：<span id="dataDir"></span></p>
+  </div>
+</div>
+
+<script>
+// 只用 ES5：Win7 上可能只有 IE11。
+(function () {
+  'use strict';
+  var dirty = false;
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function size(n) {
+    n = Number(n || 0);
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+  function req(method, url, body, cb) {
+    var x = new XMLHttpRequest();
+    x.open(method, url, true);
+    x.setRequestHeader('Content-Type', 'application/json');
+    x.setRequestHeader('X-XTPrint-UI', '1');
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) return;
+      var data = null;
+      try { data = JSON.parse(x.responseText); } catch (e) { data = { error: '后台服务没有响应（HTTP ' + x.status + '）' }; }
+      cb(data);
+    };
+    x.send(body ? JSON.stringify(body) : null);
+  }
+
+  function render(st) {
+    $('err').innerHTML = esc(st.error || '');
+    $('machine').innerHTML = esc(st.machine);
+    $('ztAddr').innerHTML = st.ztAddrs && st.ztAddrs.length ? esc(st.ztAddrs.join('、')) : '<span class="bad">未连接 ZeroTier（外面的电脑连不进来）</span>';
+    $('lanAddr').innerHTML = esc((st.lanAddrs || []).join('、') || '—');
+    $('ver').innerHTML = esc(st.version);
+    $('dataDir').innerHTML = esc(st.dataDir);
+    if (st.update) $('updMsg').innerHTML = esc(st.update);
+
+    var html = '';
+    var i;
+    if (!dirty) {
+      var share = st.share || {};
+      $('shareOn').checked = !!share.enabled;
+      $('shareKey').value = share.key || '';
+      var shared = {};
+      var list = share.printers || [];
+      for (i = 0; i < list.length; i++) shared[list[i].toLowerCase()] = true;
+      var ps = st.printers || [];
+      for (i = 0; i < ps.length; i++) {
+        var p = ps[i];
+        html += '<tr><td><input type="checkbox" data-name="' + esc(p.name) + '"' + (shared[p.name.toLowerCase()] ? ' checked' : '') + ' /></td>' +
+          '<td>' + esc(p.name) + (p['default'] ? ' <span class="muted">(默认)</span>' : '') + '</td>' +
+          '<td>' + esc(p.driver) + '</td>' +
+          '<td class="' + (p.online ? 'ok' : 'bad') + '">' + esc(p.status) + (p.jobs ? '，' + p.jobs + ' 份' : '') + '</td></tr>';
+      }
+      $('printers').innerHTML = html || '<tr><td colspan="4" class="muted">本机没有打印机（刚开机时可能要等十几秒，稍后会自动刷新）</td></tr>';
+    }
+
+    html = '';
+    var jobs = st.jobs || [];
+    for (i = 0; i < jobs.length; i++) {
+      var j = jobs[i];
+      if (j.dir !== 'in') continue;
+      html += '<tr><td>' + esc(j.time) + '</td><td>' + esc(j.printer) + '</td><td>' + esc(j.doc || '—') + '</td><td>' + esc(j.peer) + '</td>' +
+        '<td>' + size(j.bytes) + '</td><td>' + (j.ms < 1000 ? j.ms + ' 毫秒' : (j.ms / 1000).toFixed(1) + ' 秒') + '</td>' +
+        '<td class="' + (j.ok ? 'ok">成功' : 'bad" title="' + esc(j.error) + '">' + esc(j.error || '失败')) + '</td></tr>';
+    }
+    $('jobs').innerHTML = html || '<tr><td colspan="7" class="muted">还没有打印记录</td></tr>';
+  }
+
+  function refresh() {
+    req('GET', '/api/state', null, function (st) {
+      if (st && st.machine !== undefined) render(st);
+      else $('err').innerHTML = esc(st.error || '读取状态失败');
+    });
+  }
+
+  function markDirty() { dirty = true; }
+  $('shareOn').onclick = markDirty;
+  $('shareKey').onkeyup = markDirty;
+  $('printers').onclick = function (e) {
+    var t = e.target || e.srcElement;
+    if (t && t.type === 'checkbox') dirty = true;
+  };
+
+  $('btnSave').onclick = function () {
+    var boxes = $('printers').getElementsByTagName('input');
+    var names = [];
+    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) names.push(boxes[i].getAttribute('data-name'));
+    $('btnSave').disabled = true;
+    $('shareMsg').className = 'msg muted';
+    $('shareMsg').innerHTML = '正在保存…';
+    req('POST', '/api/share', { enabled: $('shareOn').checked, printers: names, key: $('shareKey').value }, function (r) {
+      $('btnSave').disabled = false;
+      if (r.error) {
+        $('shareMsg').className = 'msg bad';
+        $('shareMsg').innerHTML = esc(r.error);
+        return;
+      }
+      dirty = false;
+      $('shareMsg').className = 'msg ok';
+      $('shareMsg').innerHTML = $('shareOn').checked ? '已开启共享（' + names.length + ' 台打印机）。' : '已关闭共享。';
+      refresh();
+    });
+  };
+
+  $('btnCheck').onclick = function () {
+    $('updMsg').innerHTML = '检查中…';
+    req('POST', '/api/check-update', {}, function (r) {
+      if (r.error) { $('updMsg').innerHTML = '检查失败：' + esc(r.error); return; }
+      if (!r.available) { $('updMsg').innerHTML = '已是最新'; return; }
+      $('updMsg').innerHTML = '新版本 ' + esc(r.version);
+      $('btnUpd').style.display = '';
+    });
+  };
+  $('btnUpd').onclick = function () {
+    $('btnUpd').disabled = true;
+    req('POST', '/api/update', {}, function () { $('updMsg').innerHTML = '正在下载新版本…'; });
+  };
+
+  // ---- ZeroTier
+  var ztTouched = false;
+  $('ztNwid').onkeyup = function () { ztTouched = true; };
+  function refreshZT() {
+    req('GET', '/api/zt?nwid=' + encodeURIComponent(ztTouched ? $('ztNwid').value : ''), null, function (z) {
+      if (!z || z.hint === undefined) return;
+      $('ztHint').innerHTML = esc(z.hint);
+      if (!ztTouched && z.networkId) $('ztNwid').value = z.networkId;
+      $('btnZt').innerHTML = z.installed ? '加入网络' : '安装并加入';
+      $('btnZt').disabled = !!z.busy;
+      $('ztForm').style.display = z.ready ? 'none' : '';
+      if (z.msg) {
+        $('ztMsg').className = 'msg ' + (z.busy ? 'muted' : (z.msgOk ? 'ok' : 'bad'));
+        $('ztMsg').innerHTML = esc(z.msg);
+      }
+      if (z.busy) setTimeout(refreshZT, 2000);
+    });
+  }
+  $('btnZt').onclick = function () {
+    var id = $('ztNwid').value.replace(/^\s+|\s+$/g, '').toLowerCase();
+    req('POST', '/api/zt-setup', { nwid: id }, function (r) {
+      if (r.error) { $('ztMsg').className = 'msg bad'; $('ztMsg').innerHTML = esc(r.error); return; }
+      $('ztMsg').className = 'msg muted';
+      $('ztMsg').innerHTML = '已开始，请稍等…';
+      refreshZT();
+    });
+  };
+
+  refresh();
+  refreshZT();
+  setInterval(refresh, 5000);
+  setInterval(refreshZT, 15000);
+})();
+</script>
+</body>
+</html>

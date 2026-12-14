@@ -1,0 +1,14 @@
+{
+  "project": "xtbox-native",
+  "platform": "windows",
+  "arch": "amd64",
+  "recipe": "remote-windows",
+  "environment": "xtbox-native-2.1",
+  "bootstrap_environment": true,
+  "receipts": [
+    {"file": "relay-build-result.json", "equals": {"version": "{version}", "status": "succeeded"}},
+    {"file": "candidate.json", "equals": {"version": "{version}", "windowsInstallerValidation": "passed", "twoComputerValidation": "passed"}}
+  ],
+  "checks": [["python3", "/www/wwwroot/xt.example.test/build-relay/verify-xtbox-result.py", "--artifacts", "{output}", "--version", "{version}"]],
+  "publish": [{"artifact": "XT盒子-Setup-{version}.exe", "destination": "/www/wwwroot/xt.example.test/downloads/XT盒子-Setup-{version}.exe"}]
+}

@@ -1,0 +1,4 @@
+bin/
+installer/Output/
+# go-winres 生成的资源文件，每次构建重新生成
+*.syso

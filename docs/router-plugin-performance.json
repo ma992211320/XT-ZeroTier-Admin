@@ -1,0 +1,136 @@
+{
+  "environment": {
+    "python": "3.10.12",
+    "architecture": "x86_64",
+    "samples_per_scenario": 5,
+    "network_requests": false,
+    "real_router_measured": false,
+    "zero_tier_memory_included": false
+  },
+  "results": {
+    "before": {
+      "import": {
+        "elapsed_ms": 26.77,
+        "peak_RSS_KiB": 19304,
+        "Rss_KiB": 19332,
+        "Pss_KiB": 13074,
+        "Private_Dirty_KiB": 9880
+      },
+      "status": {
+        "elapsed_ms": 26.57,
+        "peak_RSS_KiB": 19224,
+        "Rss_KiB": 19264,
+        "Pss_KiB": 12936,
+        "Private_Dirty_KiB": 9888
+      },
+      "idle": {
+        "elapsed_ms": 27.29,
+        "peak_RSS_KiB": 19032,
+        "Rss_KiB": 19084,
+        "Pss_KiB": 12928,
+        "Private_Dirty_KiB": 9900
+      },
+      "tls": {
+        "elapsed_ms": 35.02,
+        "peak_RSS_KiB": 20592,
+        "Rss_KiB": 20596,
+        "Pss_KiB": 13936,
+        "Private_Dirty_KiB": 10332
+      },
+      "dns": {
+        "elapsed_ms": 86.75,
+        "peak_RSS_KiB": 35588,
+        "Rss_KiB": 29420,
+        "Pss_KiB": 23169,
+        "Private_Dirty_KiB": 20028,
+        "work_ms": 36.43,
+        "temporary_python_peak_bytes": 6876558
+      },
+      "upload": {
+        "elapsed_ms": 48.01,
+        "peak_RSS_KiB": 36116,
+        "Rss_KiB": 31020,
+        "Pss_KiB": 24494,
+        "Private_Dirty_KiB": 20816,
+        "work_ms": 17.46,
+        "temporary_python_peak_bytes": 10487079
+      },
+      "firewall": {
+        "elapsed_ms": 27.47,
+        "peak_RSS_KiB": 19280,
+        "Rss_KiB": 19396,
+        "Pss_KiB": 13132,
+        "Private_Dirty_KiB": 9900,
+        "external_command_count": 21
+      }
+    },
+    "after": {
+      "import": {
+        "elapsed_ms": 20.97,
+        "peak_RSS_KiB": 18364,
+        "Rss_KiB": 18452,
+        "Pss_KiB": 12221,
+        "Private_Dirty_KiB": 9192
+      },
+      "status": {
+        "elapsed_ms": 0.87,
+        "peak_RSS_KiB": 11732,
+        "Rss_KiB": 11624,
+        "Pss_KiB": 7343,
+        "Private_Dirty_KiB": 5424
+      },
+      "idle": {
+        "elapsed_ms": 21.34,
+        "peak_RSS_KiB": 18344,
+        "Rss_KiB": 18476,
+        "Pss_KiB": 12349,
+        "Private_Dirty_KiB": 9208
+      },
+      "tls": {
+        "elapsed_ms": 22.37,
+        "peak_RSS_KiB": 19588,
+        "Rss_KiB": 19600,
+        "Pss_KiB": 13122,
+        "Private_Dirty_KiB": 9620
+      },
+      "dns": {
+        "elapsed_ms": 98.77,
+        "peak_RSS_KiB": 23232,
+        "Rss_KiB": 23520,
+        "Pss_KiB": 17241,
+        "Private_Dirty_KiB": 14012,
+        "work_ms": 51.85,
+        "temporary_python_peak_bytes": 45680
+      },
+      "upload": {
+        "elapsed_ms": 42.94,
+        "peak_RSS_KiB": 25288,
+        "Rss_KiB": 25336,
+        "Pss_KiB": 18750,
+        "Private_Dirty_KiB": 15196,
+        "work_ms": 15.49,
+        "temporary_python_peak_bytes": 200802
+      },
+      "firewall": {
+        "elapsed_ms": 21.94,
+        "peak_RSS_KiB": 18428,
+        "Rss_KiB": 18644,
+        "Pss_KiB": 12432,
+        "Private_Dirty_KiB": 9228,
+        "external_command_count": 1
+      }
+    }
+  },
+  "package": {
+    "before_ipk_bytes": 41404,
+    "before_installed_file_bytes": 131156,
+    "after_ipk_bytes": 42756,
+    "after_installed_file_bytes": 135555,
+    "after_packaged_files": 17,
+    "python_and_zerotier_dependencies_included": false
+  },
+  "source_sha256": {
+    "before": "a8d7d683fb4855fc68b62dd12137ab65550fcb7d6da9cc0ed50a8a635ea61547",
+    "after": "634f2401ac137e669ef4c2adc336284339e46724a5165735f71366e5b4b47ab7"
+  }
+}

@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><EnableWindowsTargeting>true</EnableWindowsTargeting><OutputType>WinExe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><DefineConstants>$(DefineConstants);$(BridgeRole)</DefineConstants><AssemblyName>UsbBridge-$(BridgeRole)</AssemblyName><Version>0.2.2</Version><ApplicationManifest>app.manifest</ApplicationManifest><RuntimeFrameworkVersion>10.0.14</RuntimeFrameworkVersion><NoWarn>$(NoWarn);CS0162</NoWarn></PropertyGroup>
+ <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App"/><PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.0"/><ProjectReference Include="../UsbBridge.Core/UsbBridge.Core.csproj"/></ItemGroup>
+ <ItemGroup><None Include="../../scripts/windows.ps1" Link="windows.ps1" CopyToOutputDirectory="PreserveNewest"/></ItemGroup>
+</Project>

@@ -1,0 +1,36 @@
+/* 卡密充值：左边兑换，右边购买指引（画布方案 B） */
+.rc-split { display: flex; flex-wrap: wrap; gap: 20px; align-items: stretch; }
+.rc-redeem { flex: 999 1 460px; min-width: 0; display: flex; flex-direction: column; gap: 18px; padding: 28px; margin: 0; }
+.rc-redeem-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--u-line-soft); }
+.rc-redeem-head > div:first-child { display: flex; flex-direction: column; gap: 4px; }
+.rc-redeem-head .muted { font-size: 13px; }
+.rc-balance { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; }
+.rc-balance .muted { font-size: 12px; }
+.rc-balance b { font-size: 26px; font-weight: 500; }
+.rc-input-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.rc-code { flex: 1 1 260px; width: auto; min-width: 0; height: 52px; font-size: 16px; letter-spacing: .04em; background: var(--u-subtle); }
+.rc-submit { flex: 0 0 auto; height: 52px; padding: 0 28px; font-size: 16px; }
+.rc-history { margin-top: auto; display: flex; flex-direction: column; }
+.rc-history-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; font-size: 13px; font-weight: 500; }
+.rc-history-head a { font-weight: 400; }
+.rc-history-row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--u-line-soft); font-size: 14px; color: var(--u-ink-2); }
+.rc-history-row b { font-weight: 500; color: var(--u-accent-ink); }
+.rc-empty { margin: 0; padding: 10px 0; border-top: 1px solid var(--u-line-soft); font-size: 13px; }
+
+.rc-buy { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px; padding: 24px; }
+.rc-denoms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.rc-denoms > div { display: flex; flex-direction: column; gap: 2px; padding: 14px; border-radius: 12px; background: var(--u-night-2); border: 1px solid var(--u-night-line); }
+.rc-denoms span { font-size: 12px; color: var(--u-night-muted); }
+.rc-denoms b { font-size: 22px; font-weight: 500; }
+.rc-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; }
+.rc-steps li { display: flex; gap: 12px; align-items: flex-start; font-size: 14px; line-height: 1.6; }
+.rc-steps li > span { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: var(--u-night-3); color: var(--u-mint); font-size: 12px; font-weight: 700; }
+.rc-buy-btn { margin-top: auto; width: 100%; }
+.u-card.dark .rc-buy-btn { color: #0B2A22; }
+.rc-note { margin: 0; font-size: 12px; line-height: 1.6; color: var(--u-night-muted); }
+
+@media (max-width: 520px) {
+  .rc-redeem { padding: 20px; }
+  .rc-submit { flex: 1 1 100%; }
+  .rc-balance b { font-size: 22px; }
+}

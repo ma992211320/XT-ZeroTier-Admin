@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M8 18a4 4 0 0 1 4-4h12l4 5h24a4 4 0 0 1 4 4v3H8v-8z" fill="#F6D48A"/>
+  <path d="M8 26h48v24a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V26z" fill="#E8A317"/>
+  <path d="M24 32h10l4 4v10H24V32z" fill="#FFF8E8" stroke="#C4840A" stroke-width="1.4"/>
+  <path d="M34 32v4h4" fill="none" stroke="#C4840A" stroke-width="1.4"/>
+  <rect x="36" y="46" width="24" height="14" rx="3" fill="#1A6FB5"/>
+  <text x="48" y="53" text-anchor="middle" dominant-baseline="central" font-family="Arial,sans-serif" font-size="9" font-weight="700" fill="#fff">XT</text>
+</svg>

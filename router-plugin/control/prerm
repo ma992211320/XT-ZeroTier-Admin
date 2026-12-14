@@ -1,0 +1,10 @@
+#!/bin/sh
+[ -n "$IPKG_INSTROOT" ] && exit 0
+[ "$KJROUTER_UPGRADING" = 1 ] && exit 0
+# Only explicit removal stops the plugin; credentials and identity remain for reinstallation.
+if [ "$1" = remove ]; then
+    echo '{}' | /usr/sbin/kjrouter logout >/dev/null 2>&1
+    /etc/init.d/kjrouter stop
+    /etc/init.d/kjrouter disable
+fi
+exit 0

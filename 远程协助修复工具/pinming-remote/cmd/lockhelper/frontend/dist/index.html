@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>XT网络锁助手</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><strong>XT网络锁助手</strong><span>租用品茗网络锁 · 一站式配置</span></div>
+  <div class="who" id="who" hidden><span id="whoName"></span><span class="bal">余额 ¥<b id="whoBalance">0.00</b></span><button class="sm" id="refreshBtn" title="重新检测网络、租用、盒子和软件">刷新</button><button class="link" id="logoutBtn">退出</button></div>
+</header>
+
+<div class="update" id="updateBar" hidden><span id="updateText"></span><span id="updatePct"></span><button class="primary sm" id="updateBtn">立即更新</button><button class="sm" id="updateLater">稍后</button></div>
+<main>
+  <!-- 1 账号 -->
+  <section class="card" id="loginCard" hidden>
+    <div class="head"><span class="num">1</span><h2>登录账号</h2></div>
+    <form id="loginForm" class="login">
+      <input id="email" type="email" placeholder="邮箱" autocomplete="username" required>
+      <input id="password" type="password" placeholder="密码" autocomplete="current-password" required>
+      <button class="primary" type="submit" id="loginBtn">登录</button>
+    </form>
+    <p class="muted">还没有账号？<button class="link" id="registerBtn">在线注册</button>（在浏览器打开网站，注册后回来登录）。忘记密码请联系客服。</p>
+  </section>
+
+  <div id="steps" hidden>
+    <!-- 2 ZeroTier -->
+    <section class="card">
+      <div class="head"><span class="num">1</span><h2>ZeroTier 网络</h2><span class="pill" id="ztPill">检测中</span></div>
+      <p id="ztText" class="muted">正在检测…</p>
+      <div class="progress" id="ztProgress" hidden><progress max="100"></progress><span></span></div>
+      <div class="actions"><button class="primary" id="ztBtn" hidden>安装并加入网络</button><button id="ztCatBtn" hidden>修复网卡类别</button></div>
+    </section>
+
+    <!-- 3 租用 -->
+    <section class="card">
+      <div class="head"><span class="num">2</span><h2>网络锁租用</h2><span class="pill" id="leasePill">检测中</span></div>
+      <div class="lease" id="leaseInfo"></div>
+      <div class="member-devs" id="memberDevs" hidden></div>
+      <div class="actions"><button class="primary" id="switchBtn" hidden>在本机使用</button><button id="memberBtn" hidden>开通会员</button><button class="primary" id="buyBtn" hidden>购买</button><button id="activateToggle">激活码激活</button><button id="rechargeToggle">充值码充值</button></div>
+      <form id="activateForm" class="recharge" hidden>
+        <input id="activateCode" placeholder="输入品茗激活码（32 位字母数字）" autocomplete="off">
+        <button class="primary" type="submit">激活</button>
+      </form>
+      <form id="rechargeForm" class="recharge" hidden>
+        <input id="rechargeCode" placeholder="输入充值码，如 RC 开头的卡密" autocomplete="off">
+        <button class="primary" type="submit">兑换</button>
+      </form>
+      <p class="muted">有品茗激活码的直接激活，不扣余额；没有激活码可用余额购买，余额不足时用充值码充值。使用时间记在账号上，同一时间只能一台电脑用；第一次使用不扣时间，换到另一台电脑扣 3 天。</p>
+    </section>
+
+    <!-- 4 品茗盒子 -->
+    <section class="card">
+      <div class="head"><span class="num">3</span><h2>品茗盒子</h2><span class="pill" id="boxPill">检测中</span></div>
+      <p id="boxText" class="muted">正在检测…</p>
+      <div class="progress" id="boxProgress" hidden><progress max="100"></progress><span></span></div>
+      <div class="actions"><button class="primary" id="boxFixBtn" hidden>改为锁主机地址</button><button class="primary" id="boxInstallBtn" hidden>安装品茗盒子</button><button id="boxOpenBtn" hidden>打开品茗盒子</button></div>
+    </section>
+
+    <!-- 5 品茗软件 -->
+    <section class="card">
+      <div class="head"><span class="num">4</span><h2>品茗软件</h2><span class="pill" id="prodPill">检测中</span><button class="sm" id="prodRefresh">重新检测</button></div>
+      <div id="prodList" class="prods"><p class="muted">正在检测已安装的品茗软件…</p></div>
+      <div class="progress" id="toolProgress" hidden><progress max="100"></progress><span></span></div>
+    </section>
+
+    <!-- 一键恢复 -->
+    <section class="card">
+      <div class="head"><h2>一键恢复</h2></div>
+      <p id="restoreText" class="muted">不用了想还原：去掉品茗盒子和各软件里的锁主机地址（有修改前备份就还原成原来的值），退出品茗网络锁网络；本助手下载安装的 ZeroTier、品茗盒子、配置程序会卸载或删除，电脑上原来就有的不卸载。</p>
+      <div class="actions"><button id="restoreBtn">一键恢复</button></div>
+    </section>
+  </div>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

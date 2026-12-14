@@ -1,0 +1,38 @@
+/* 共享设备卡片使用子管理员门户的配色和控件。 */
+.u-page {
+  --admin-border: var(--u-line);
+  --admin-card: var(--u-card);
+  --admin-text: var(--u-ink);
+  --admin-text-muted: var(--u-muted);
+  --admin-primary: var(--u-accent);
+  --admin-primary-soft: var(--u-accent-soft);
+  --admin-sidebar: var(--u-night);
+  --admin-sidebar-hover: var(--u-night-2);
+  --admin-success: var(--u-accent);
+  --admin-success-soft: var(--u-accent-soft);
+  --admin-danger: var(--u-bad-ink);
+  --admin-warning: var(--u-warn);
+  --ad-head-bg: var(--u-subtle);
+  --ad-input-border: var(--u-field);
+  --ad-line-soft: var(--u-line-soft);
+  --ad-mono: var(--u-mono);
+  --ad-mute-soft: var(--u-mute-soft);
+  --ad-violet: #6855a3;
+  --ad-violet-soft: #f0ecf8;
+}
+.u-page .md-shell, .u-page .md-owner, .u-page .md-dialog { min-width: 0; }
+.u-page .md-owner-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.u-page .md-shell .btn, .u-page .md-dialog .btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 30px; padding: 5px 10px; border: 1px solid var(--u-field);
+  border-radius: 8px; background: var(--u-card); color: var(--u-ink-2);
+  font: inherit; text-decoration: none; cursor: pointer;
+}
+.u-page .md-shell .btn:hover, .u-page .md-dialog .btn:hover { color: var(--u-accent); border-color: var(--u-accent); }
+.u-page .md-shell .btn:disabled { opacity: .5; cursor: not-allowed; }
+.u-page .md-shell .btn:focus-visible, .u-page .md-dialog .btn:focus-visible { outline: 2px solid var(--u-accent); outline-offset: 2px; }
+.u-page .pa-badge { display: inline-flex; padding: 2px 7px; border-radius: 6px; background: var(--u-mute-soft); color: var(--u-muted); font-size: 11px; }
+.u-page .pa-badge.ok { background: var(--u-accent-soft); color: var(--u-accent); }
+.u-page .pa-badge.warn { background: var(--u-warn-soft); color: var(--u-warn-ink); }
+.u-page .pa-badge.bad { background: var(--u-bad-soft); color: var(--u-bad-ink); }
+@media (max-width: 1100px) { .u-page .md-owner-cards { grid-template-columns: minmax(0, 1fr); } }

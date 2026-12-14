@@ -1,0 +1,14 @@
+CREATE TABLE IF NOT EXISTS registration_email_codes (
+ email_key CHAR(64) NOT NULL PRIMARY KEY,
+ binding_hash CHAR(64) NOT NULL DEFAULT '',
+ code_hash CHAR(64) NOT NULL DEFAULT '',
+ requested_at BIGINT NOT NULL DEFAULT 0,
+ expires_at BIGINT NOT NULL DEFAULT 0,
+ attempts INT NOT NULL DEFAULT 0,
+ state VARCHAR(16) NOT NULL DEFAULT 'pending'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS registration_email_limits (
+ bucket_key CHAR(64) NOT NULL PRIMARY KEY,
+ window_start BIGINT NOT NULL,
+ attempts INT NOT NULL DEFAULT 0
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

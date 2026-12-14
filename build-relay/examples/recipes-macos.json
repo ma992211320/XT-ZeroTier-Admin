@@ -1,0 +1,7 @@
+{
+  "demo": {"commands": [["{relay}", "demo"]], "timeout_seconds": 60},
+  "mesh-macos": {
+    "commands": [["/bin/bash", "{source}/relay-build-macos.sh"]],
+    "timeout_seconds": 7200
+  }
+}

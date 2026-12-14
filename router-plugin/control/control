@@ -1,0 +1,8 @@
+Package: luci-app-kjrouter
+Version: 1.1.9
+Depends: libc, luci-base, rpcd, python3, zerotier, ip-full, ca-bundle, openssl-util
+Architecture: all
+Maintainer: ZeroTier 管理平台
+Section: luci
+Priority: optional
+Description: XT网络管理：QWRT 多网络连接与网站远程管理（正式版）

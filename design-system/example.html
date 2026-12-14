@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>设计规范示例</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body>
+  <!-- 模式切换按钮 -->
+  <button class="mode-toggle" id="modeToggle">
+    <i data-lucide="moon"></i>
+  </button>
+
+  <div class="container mt-6">
+    <h1>设计规范示例</h1>
+    <p class="text-secondary mb-6">展示卡片式布局、配色方案、字体搭配和模式切换功能</p>
+
+    <!-- 卡片式布局示例 -->
+    <h2>卡片式布局</h2>
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">
+      <!-- 卡片 1 -->
+      <div class="card">
+        <h3>网络状态</h3>
+        <div class="divider"></div>
+        <div class="flex items-center justify-between mb-4">
+          <span class="text-secondary">主网络</span>
+          <span class="status-online font-medium">在线</span>
+        </div>
+        <div class="flex items-center justify-between mb-4">
+          <span class="text-secondary">备用网络</span>
+          <span class="status-offline font-medium">离线</span>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="text-secondary">测试网络</span>
+          <span class="status-online font-medium">在线</span>
+        </div>
+      </div>
+
+      <!-- 卡片 2 -->
+      <div class="card">
+        <h3>系统信息</h3>
+        <div class="divider"></div>
+        <div class="flex items-center justify-between mb-4">
+          <span class="text-secondary">CPU 使用率</span>
+          <span class="text-primary font-medium">45%</span>
+        </div>
+        <div class="flex items-center justify-between mb-4">
+          <span class="text-secondary">内存使用率</span>
+          <span class="text-primary font-medium">68%</span>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="text-secondary">磁盘使用率</span>
+          <span class="text-primary font-medium">32%</span>
+        </div>
+      </div>
+
+      <!-- 卡片 3 -->
+      <div class="card">
+        <h3>用户统计</h3>
+        <div class="divider"></div>
+        <div class="flex items-center justify-between mb-4">
+          <span class="text-secondary">总用户数</span>
+          <span class="text-primary font-medium">1,245</span>
+        </div>
+        <div class="flex items-center justify-between mb-4">
+          <span class="text-secondary">活跃用户</span>
+          <span class="text-primary font-medium">876</span>
+        </div>
+        <div class="flex items-center justify-between">
+          <span class="text-secondary">今日新增</span>
+          <span class="text-primary font-medium">23</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 按钮示例 -->
+    <h2>按钮样式</h2>
+    <div class="flex flex-wrap gap-4 mb-8">
+      <button class="btn btn-primary">主要按钮</button>
+      <button class="btn btn-secondary">次要按钮</button>
+    </div>
+
+    <!-- 输入框示例 -->
+    <h2>输入框样式</h2>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
+      <div>
+        <label class="block text-secondary mb-2">用户名</label>
+        <input type="text" class="input" placeholder="请输入用户名">
+      </div>
+      <div>
+        <label class="block text-secondary mb-2">密码</label>
+        <input type="password" class="input" placeholder="请输入密码">
+      </div>
+    </div>
+
+    <!-- 加载动画示例 -->
+    <h2>加载动画</h2>
+    <div class="flex items-center gap-4 mb-8">
+      <div class="loading"></div>
+      <span>加载中...</span>
+    </div>
+  </div>
+
+  <script>
+    // 初始化 Lucide 图标
+    lucide.createIcons();
+
+    // 模式切换功能
+    const modeToggle = document.getElementById('modeToggle');
+    const body = document.body;
+    const icon = modeToggle.querySelector('i');
+
+    // 检查本地存储中的模式偏好
+    const savedMode = localStorage.getItem('mode');
+    if (savedMode === 'dark') {
+      body.classList.add('dark');
+      icon.setAttribute('data-lucide', 'sun');
+      lucide.createIcons();
+    }
+
+    // 切换模式
+    modeToggle.addEventListener('click', () => {
+      body.classList.toggle('dark');
+      const isDark = body.classList.contains('dark');
+      
+      // 更新图标
+      icon.setAttribute('data-lucide', isDark ? 'sun' : 'moon');
+      lucide.createIcons();
+      
+      // 保存模式偏好
+      localStorage.setItem('mode', isDark ? 'dark' : 'light');
+    });
+  </script>
+</body>
+</html>

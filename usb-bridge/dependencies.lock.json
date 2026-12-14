@@ -1,0 +1,20 @@
+[
+  {
+    "file": "dotnet-sdk-linux-x64.tar.gz",
+    "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.403/dotnet-sdk-10.0.403-linux-x64.tar.gz",
+    "algorithm": "sha512",
+    "digest": "b7b3d8461cf98b07d2552ce9199702fa3ad010ac2671a5f8cd5136f7534e50f6855ba7bbb02b11494563f1d04156276a31cda1103b900e5eecd0d9473dc7b9c5"
+  },
+  {
+    "file": "usbipd-win_5.3.0_x64.msi",
+    "url": "https://github.com/dorssel/usbipd-win/releases/download/v5.3.0/usbipd-win_5.3.0_x64.msi",
+    "algorithm": "sha256",
+    "digest": "1c984914aec944de19b64eff232421439629699f8138e3ddc29301175bc6d938"
+  },
+  {
+    "file": "USBip-0.9.8.1-x64.exe",
+    "url": "https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe",
+    "algorithm": "sha256",
+    "digest": "38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a"
+  }
+]

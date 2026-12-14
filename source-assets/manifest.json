@@ -1,0 +1,212 @@
+[
+  {
+    "path": "远程协助修复工具/pinming-remote/cmd/meshhelper-mac/assets/geosite.dat",
+    "size": 4353587,
+    "sha256": "b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f",
+    "parts": [
+      {
+        "file": "source-assets/b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f/000.part",
+        "sha256": "5f2bc906e74624548f1f4fc51c07ab3430709f944125170aa07f775bd1bed5b1"
+      },
+      {
+        "file": "source-assets/b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f/001.part",
+        "sha256": "941a79637284ea413c95cd9ffe30ad994aec3fff201a646860c0bae67dd6a7c8"
+      },
+      {
+        "file": "source-assets/b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f/002.part",
+        "sha256": "c9d1939554ef4f847000e45e2c9dd5ab29560123976592f017c4d1480a2106aa"
+      },
+      {
+        "file": "source-assets/b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f/003.part",
+        "sha256": "cbf349fe9b6b5ec38c504bd9bad2926bd34899f1f47ce578fd904fd347319254"
+      },
+      {
+        "file": "source-assets/b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f/004.part",
+        "sha256": "5b8f2e6c5da31cf32a7eb5ae0e058a19a00c859367d3f3bba0e3e21e0ff5fb28"
+      },
+      {
+        "file": "source-assets/b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f/005.part",
+        "sha256": "17bddef8e02804e0d21e46047e74a997b67c07993eaba56ebeaed03ab07498c7"
+      },
+      {
+        "file": "source-assets/b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f/006.part",
+        "sha256": "8baba3551d576bcd5815360a69844f1f204d9529b841100e503a7a2805f9efb0"
+      },
+      {
+        "file": "source-assets/b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f/007.part",
+        "sha256": "2a406c9bed33a17e9e3d79195bed12af01aefb665c6a82f01136a0e7b3f28f3b"
+      },
+      {
+        "file": "source-assets/b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f/008.part",
+        "sha256": "a0034f3c6363138ff9c98fea2b13e21b54d09f17f5b381aa5392c2d57bbca0ec"
+      }
+    ]
+  },
+  {
+    "path": "远程协助修复工具/pinming-remote/cmd/meshhelper-mac/assets/mihomo.gz",
+    "size": 20756622,
+    "sha256": "3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652",
+    "parts": [
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/000.part",
+        "sha256": "c97850de0e2fec0989d09c106691fdc4d13f38cfb2ec8e2f31b7f00c1504a80f"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/001.part",
+        "sha256": "3426a80d43f314dd8fc4130cf6352902c284fd44c0591a96a2676fe68903baa6"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/002.part",
+        "sha256": "5de06f426c347bcdc3cbdd247523b5cb24bdf9952b887ece95c31bbc2046f160"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/003.part",
+        "sha256": "645d0f32bf27a31d7d25370220e9cabffdf3cb1bfe733696dde0949b5a15cafb"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/004.part",
+        "sha256": "9dd3bee4658a3466f545b88ca56467239b79dd5aa247c31b17f4a9110539985b"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/005.part",
+        "sha256": "e17473fa41288323ba0fb40abb52b1fbb425392a6d11709e813aa569161ce0b4"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/006.part",
+        "sha256": "0f0e002c4e6928b79fc411c0544c46cd24248891803b351b0771d517d956e73a"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/007.part",
+        "sha256": "d661f3ec18b946e6baee7acec694f065465134a16f649e4239aac5c25e0475f4"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/008.part",
+        "sha256": "210427184ce5ee7a83196cf9698585614f3c80a67feb10928c13eaa8f6eec890"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/009.part",
+        "sha256": "81fb3661da23fc3cdea7dcabe799ea2958c276be773b4135b259286bee7be28f"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/010.part",
+        "sha256": "815762f950de2a8d9d5cf45442fb0b86fd3e3e6453e8501ee013c916eb157b79"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/011.part",
+        "sha256": "a8839a9ace7ab9f8e2d9d5400551ceced526657976e4fc92cfd2f35d714c59b7"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/012.part",
+        "sha256": "cb0686dde52d57e4d9d1b18eddb6158c975b4850c99eb882afe8c55aca8e34d4"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/013.part",
+        "sha256": "2f004218bfab88e27d2bfb441759dac037bacee7637adc8df906434c91b3b997"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/014.part",
+        "sha256": "c0cee38c62381c7ef6eaa24015fca0b7785487bd801b4ac0ce677db7b6086791"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/015.part",
+        "sha256": "b764ac49a3b11fc90321594ac082980f2769a5347c1746167339183df9230914"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/016.part",
+        "sha256": "10295c30cf0b291981b1d00bdf9ce9392c78836b750ac29bcbea214b1b1ee9e4"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/017.part",
+        "sha256": "1013bbaa33f592993bd0e0b00fbec47a3500877c7a04dfe6ef692f5f7c32f42e"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/018.part",
+        "sha256": "08a56a25be5f557ae3c9e2a0a05c56050a1258adb7b5c2f810452d1931f6db81"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/019.part",
+        "sha256": "ac1ec4ec5289480a7fd0adb00e2a8335854c02ba672fe173aa77143982cb37ac"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/020.part",
+        "sha256": "af225d0c2ddbc09a12b467cee7abfadfeee8c41bce0b1c7fd80dc7718cf6d1d9"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/021.part",
+        "sha256": "82befc0be4e1a7306f06922331e689a99f822e3bcf8f8e9f98dfb2976b6c10eb"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/022.part",
+        "sha256": "bd4c2ed5eb880344cf19e29009427da119ca15061929e46a233d5426f953c882"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/023.part",
+        "sha256": "07b070a49e6c0ae31df6de7839fed1c578dd0532821bde436a1d41b631cfd9dc"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/024.part",
+        "sha256": "1639f1c91033c1a784cc049c5f4556722fd061af1649adf1d9628c355b3984b7"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/025.part",
+        "sha256": "5a88fc5973ac9c6d0039c4dbd9f82e4e9cac95b3ce8c29b48d241fad8120f438"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/026.part",
+        "sha256": "daa6872f989903ff41ad2677658386c5fcfcb6aa066da874c124e6ad4704c119"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/027.part",
+        "sha256": "76055102d8ddc2e6425eef8969e5438ee4dbe5b0598e50b4b7787708c369312d"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/028.part",
+        "sha256": "c126271fe32376503ba8c1b1897dab182a96b0bb7f3c40bda2f33129e0febec0"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/029.part",
+        "sha256": "1c8d2e0dda5dead31707eccea014c1893b2949dc2573538e6c67d7f97523a557"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/030.part",
+        "sha256": "b8c5ba387710d9a92dcf6b5fc10935876be7c03065d9bdecef745553e47af612"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/031.part",
+        "sha256": "4eb2dc3c2613f0bbb0a40a048ba855823e11a5e7f1afd21b3cadfbcb1392559a"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/032.part",
+        "sha256": "605d2be3f779d23ccab5e5ac34abc3a44ec891734cdf8776b4ede341e23ed9b7"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/033.part",
+        "sha256": "de906bf6a50e5e998027223203f84d18b3be4b129f3a499dd8fd024e5e786ed6"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/034.part",
+        "sha256": "7b296e246d37be73e1597337db13c8dbde6b90ecf820e02fceb594b3e733aecc"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/035.part",
+        "sha256": "0bca130e353a5767466a80696aec67b5b7083ed059d0622a859fefab578085cd"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/036.part",
+        "sha256": "bccdee22704548f2116bd2cac3b8b7b01eeff49bbf334d7822ec64070b2f52c3"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/037.part",
+        "sha256": "2fab194c329dd5c0247f5eb1af1a7548bcb993e91689c8bac4fa8b603bc962d4"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/038.part",
+        "sha256": "4120d8f0252c5af575bb4e1cd6c2163889e65625dc3f2fe7d37af4b8b0574d25"
+      },
+      {
+        "file": "source-assets/3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652/039.part",
+        "sha256": "b62c15a6eadef3439e31eb636acbedad717143098ef01b909503f24e118e2257"
+      }
+    ]
+  }
+]

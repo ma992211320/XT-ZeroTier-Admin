@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>XT远程打印</title>
+<link rel="icon" href="/icon.png" />
+<style>
+  body { margin: 0; background: #f5f7fa; color: #1f2733; font: 14px/1.6 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 20px; margin: 0 0 4px; color: #1a6fb5; }
+  .sub { color: #6b7785; font-size: 13px; margin-bottom: 16px; }
+  .card { background: #fff; border: 1px solid #e3e8ef; border-radius: 8px; padding: 16px 18px; margin-bottom: 16px; }
+  .card h3 { margin: 0 0 6px; font-size: 15px; }
+  .hint { color: #6b7785; font-size: 13px; margin: 0 0 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: #6b7785; font-weight: normal; padding: 6px 8px; border-bottom: 1px solid #e3e8ef; }
+  td { padding: 7px 8px; border-bottom: 1px solid #f0f3f6; word-break: break-all; vertical-align: top; }
+  input[type=text], input[type=password] { height: 32px; padding: 0 10px; border: 1px solid #e3e8ef; border-radius: 6px; font: inherit; width: 260px; max-width: 100%; box-sizing: border-box; }
+  .btn { height: 34px; padding: 0 18px; border: 0; border-radius: 6px; background: #1a6fb5; color: #fff; font: inherit; cursor: pointer; }
+  .btn.small { height: 26px; padding: 0 10px; font-size: 13px; }
+  .btn:disabled { background: #a9bdd0; cursor: default; }
+  .link { border: 0; background: none; color: #1a6fb5; cursor: pointer; font: inherit; padding: 0; margin-right: 10px; }
+  .link.danger { color: #c0392b; }
+  .ok { color: #1a7f5a; } .bad { color: #c0392b; } .muted { color: #6b7785; }
+  .msg { min-height: 20px; margin-top: 8px; font-size: 13px; }
+  .row { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .kv span { color: #6b7785; display: inline-block; width: 110px; }
+  .host { border: 1px solid #e3e8ef; border-radius: 6px; padding: 10px 12px; margin-top: 10px; }
+  .host b { font-size: 14px; }
+  .warn { border-color: #f0d9a8; background: #fffdf7; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><img src="/icon.png" alt="" style="width:32px;height:32px;vertical-align:-8px;margin-right:8px" />XT远程打印（Mac 版）</h1>
+  <div class="sub">添加办公室 Windows 电脑共享出来的打印机，在任何软件里点「打印」就从办公室出纸。Mac 上不用装这台打印机的驱动。本页面可以关掉，后台服务开机自动运行。</div>
+
+  <div class="card">
+    <div class="kv"><span>本机</span><b id="machine">—</b></div>
+    <div class="kv"><span>ZeroTier IP</span><b id="ztAddr">—</b></div>
+    <div class="kv"><span>局域网 IP</span><b id="lanAddr">—</b></div>
+    <div class="kv"><span>版本</span><b id="ver">—</b>
+      &nbsp; <a class="link" id="lnkDownload" target="_blank" rel="noopener">检查更新</a>
+    </div>
+    <div class="msg bad" id="err"></div>
+  </div>
+
+  <div class="card warn" id="ztCard" style="display:none">
+    <h3>ZeroTier 没有连接</h3>
+    <p class="hint" style="margin:0">不在办公室时要靠 ZeroTier 连到办公室电脑。请到 <a href="https://www.zerotier.com/download/" target="_blank" rel="noopener">ZeroTier 官网</a> 下载 Mac 版安装，再加入公司的网络。在办公室同一个路由器下可以不装，直接走局域网。</p>
+  </div>
+
+  <div class="card">
+    <h3>已添加的远程打印机</h3>
+    <p class="hint">在任何软件的打印对话框里选这些打印机即可。份数、单双面、纸张、纸盒、黑白都在打印对话框里选。</p>
+    <table>
+      <thead><tr><th>本机显示的名字</th><th>办公室电脑 / 打印机</th><th style="width:200px">状态</th><th style="width:150px">操作</th></tr></thead>
+      <tbody id="remotes"></tbody>
+    </table>
+    <div class="msg" id="remoteMsg"></div>
+  </div>
+
+  <div class="card">
+    <h3>添加远程打印机</h3>
+    <p class="hint">搜索 ZeroTier 网络和局域网里开着 XT远程打印 共享的电脑。搜不到时在下面填对方的 IP（对方 XT远程打印 界面上能看到）。</p>
+    <div class="row">
+      <input type="text" id="extra" placeholder="对方 IP（可不填，多个用空格隔开）" />
+      <input type="password" id="key" placeholder="访问口令（对方没设就不填）" autocomplete="off" />
+      <button class="btn" id="btnScan">搜索</button>
+    </div>
+    <div class="msg" id="scanMsg"></div>
+    <div id="hosts"></div>
+  </div>
+
+  <div class="card">
+    <h3>打印记录</h3>
+    <table>
+      <thead><tr><th style="width:140px">时间</th><th>打印机</th><th>文档</th><th style="width:90px">大小</th><th style="width:70px">耗时</th><th style="width:110px">结果</th></tr></thead>
+      <tbody id="jobs"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const size = (n) => {
+    n = Number(n || 0);
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  };
+  const setMsg = (id, cls, text) => { $(id).className = 'msg ' + cls; $(id).textContent = text; };
+
+  async function api(path, body) {
+    const opt = body === undefined ? {} : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-XTPrint-UI': '1' },
+      body: JSON.stringify(body),
+    };
+    try {
+      const r = await fetch(path, opt);
+      return await r.json();
+    } catch (e) {
+      return { error: '后台服务没有响应，请稍后刷新页面' };
+    }
+  }
+
+  // 每台打印机最近一次在线检查的结果，id → 结果
+  const pings = {};
+  let remotes = [];
+
+  function pingText(p) {
+    if (!p) return '<span class="muted">检查中…</span>';
+    if (!p.online) return '<span class="bad">连不上办公室电脑（关机或网络不通，打印会排队，连上后自动打出）</span>';
+    if (!p.authorized) return '<span class="bad">访问口令不对，请删除后重新添加</span>';
+    if (!p.pdf) return '<span class="bad">办公室电脑的 XT远程打印 版本太旧，请升级</span>';
+    const cls = p.printerOnline ? 'ok' : 'bad';
+    return '<span class="' + cls + '">' + esc(p.status) + '</span> <span class="muted">· ' + esc(p.via) + ' · ' + p.latency + ' 毫秒</span>';
+  }
+
+  function renderRemotes() {
+    let html = '';
+    for (const r of remotes) {
+      html += '<tr><td><b>' + esc(r.localName) + '</b>' +
+        (r.queueOK ? '' : '<br><span class="bad">系统里的打印队列不见了，请删除后重新添加</span>') + '</td>' +
+        '<td>' + esc(r.hostName) + '<br><span class="muted">' + esc(r.printer) + '</span></td>' +
+        '<td>' + pingText(pings[r.id]) + '</td>' +
+        '<td><button class="link" data-act="test" data-id="' + esc(r.id) + '">打印测试页</button>' +
+        '<button class="link danger" data-act="remove" data-id="' + esc(r.id) + '">删除</button></td></tr>';
+    }
+    $('remotes').innerHTML = html || '<tr><td colspan="4" class="muted">还没有添加远程打印机，请在下面搜索添加</td></tr>';
+  }
+
+  function render(st) {
+    $('err').textContent = st.error || '';
+    $('machine').textContent = st.machine;
+    $('ztAddr').innerHTML = st.ztAddrs && st.ztAddrs.length ? esc(st.ztAddrs.join('、')) : '<span class="muted">未连接</span>';
+    $('lanAddr').textContent = (st.lanAddrs || []).join('、') || '—';
+    $('ver').textContent = st.version;
+    $('lnkDownload').href = st.download;
+    $('ztCard').style.display = st.ztAddrs && st.ztAddrs.length ? 'none' : '';
+
+    const ids = (st.remotes || []).map((r) => r.id).join(',');
+    const changed = ids !== remotes.map((r) => r.id).join(',');
+    remotes = st.remotes || [];
+    renderRemotes();
+    if (changed) pingAll();
+
+    let html = '';
+    for (const j of st.jobs || []) {
+      if (j.dir !== 'out') continue;
+      html += '<tr><td>' + esc(j.time) + '</td><td>' + esc(j.printer) + '</td><td>' + esc(j.doc || '—') + '</td>' +
+        '<td>' + size(j.bytes) + '</td><td>' + (j.ms < 1000 ? j.ms + ' 毫秒' : (j.ms / 1000).toFixed(1) + ' 秒') + '</td>' +
+        '<td class="' + (j.ok ? 'ok">成功' : 'bad" title="' + esc(j.error) + '">' + esc(j.error || '失败')) + '</td></tr>';
+    }
+    $('jobs').innerHTML = html || '<tr><td colspan="6" class="muted">还没有打印记录</td></tr>';
+  }
+
+  async function refresh() {
+    const st = await api('/api/state');
+    if (st && st.machine !== undefined) render(st);
+    else $('err').textContent = st.error || '读取状态失败';
+  }
+
+  function pingAll() {
+    for (const r of remotes) {
+      api('/api/ping', { id: r.id }).then((p) => {
+        pings[r.id] = p.error ? { online: false } : p;
+        renderRemotes();
+      });
+    }
+  }
+
+  $('remotes').addEventListener('click', async (e) => {
+    const t = e.target;
+    const id = t.getAttribute && t.getAttribute('data-id');
+    if (!id) return;
+    const r = remotes.find((x) => x.id === id);
+    if (t.getAttribute('data-act') === 'remove') {
+      if (!confirm('删除远程打印机「' + (r ? r.localName : '') + '」？\n只删除这台 Mac 上的，不影响办公室电脑。')) return;
+      setMsg('remoteMsg', 'muted', '正在删除…');
+      const res = await api('/api/remove', { id });
+      if (res.error) setMsg('remoteMsg', 'bad', res.error);
+      else setMsg('remoteMsg', 'ok', '已删除。');
+      refresh();
+    } else if (t.getAttribute('data-act') === 'test') {
+      setMsg('remoteMsg', 'muted', '正在发送测试页…');
+      const res = await api('/api/test', { id });
+      if (res.error) setMsg('remoteMsg', 'bad', res.error);
+      else setMsg('remoteMsg', 'ok', '测试页已送出，请到办公室打印机取纸。结果见下面的打印记录。');
+      setTimeout(refresh, 3000);
+    }
+  });
+
+  // ---- 搜索与添加
+  let found = [];
+
+  function renderHosts() {
+    let html = '';
+    found.forEach((h, hi) => {
+      const info = h.info || {};
+      html += '<div class="host"><b>' + esc(info.name) + '</b> <span class="muted">' + esc(h.addr) + ' · 版本 ' + esc(info.version) + '</span>';
+      if (!info.authorized) {
+        html += '<div class="bad">这台电脑设了访问口令，请在上面填写口令后重新搜索。</div></div>';
+        return;
+      }
+      if (!info.pdf) {
+        html += '<div class="bad">这台电脑上的 XT远程打印 版本太旧，不支持 Mac 打印。请在这台电脑上安装最新版后再搜索。</div></div>';
+        return;
+      }
+      const ps = info.printers || [];
+      if (!ps.length) html += '<div class="muted">没有共享打印机。</div>';
+      ps.forEach((p, pi) => {
+        const added = remotes.some((r) => r.hostName === info.name && r.printer === p.name);
+        html += '<div class="row"><span style="min-width:220px">' + esc(p.name) +
+          ' <span class="' + (p.online ? 'ok' : 'bad') + '">' + esc(p.status) + '</span></span>' +
+          (added ? '<span class="muted">已添加</span>' :
+            '<input type="text" id="nm-' + hi + '-' + pi + '" value="' + esc(p.name) + '" placeholder="本机显示的名字" />' +
+            '<button class="btn small" data-h="' + hi + '" data-p="' + pi + '">添加</button>') +
+          '</div>';
+      });
+      html += '</div>';
+    });
+    $('hosts').innerHTML = html;
+  }
+
+  $('btnScan').addEventListener('click', async () => {
+    $('btnScan').disabled = true;
+    $('hosts').innerHTML = '';
+    setMsg('scanMsg', 'muted', '正在搜索，大约要 5～10 秒…');
+    const res = await api('/api/scan', { key: $('key').value, extra: $('extra').value });
+    $('btnScan').disabled = false;
+    if (res.error) { setMsg('scanMsg', 'bad', res.error); return; }
+    found = res.hosts || [];
+    if (!found.length) {
+      setMsg('scanMsg', 'bad', '没有搜到。请确认办公室电脑开着、XT远程打印 开了共享、本机已连上 ZeroTier 或在同一局域网；也可以在上面填对方 IP 再搜。');
+    } else {
+      setMsg('scanMsg', 'ok', '搜到 ' + found.length + ' 台电脑。');
+    }
+    renderHosts();
+  });
+
+  $('hosts').addEventListener('click', async (e) => {
+    const t = e.target;
+    if (!t.hasAttribute || !t.hasAttribute('data-h')) return;
+    const hi = Number(t.getAttribute('data-h'));
+    const pi = Number(t.getAttribute('data-p'));
+    const h = found[hi];
+    const p = h.info.printers[pi];
+    t.disabled = true;
+    setMsg('scanMsg', 'muted', '正在添加「' + p.name + '」…');
+    const res = await api('/api/add', { addr: h.addr, key: $('key').value, printer: p.name, name: $('nm-' + hi + '-' + pi).value });
+    t.disabled = false;
+    if (res.error) { setMsg('scanMsg', 'bad', res.error); return; }
+    setMsg('scanMsg', 'ok', '已添加「' + res.name + '」。现在可以在任何软件的打印对话框里选它了。');
+    await refresh();
+    renderHosts();
+  });
+
+  refresh();
+  setInterval(refresh, 5000);
+  setInterval(pingAll, 30000);
+})();
+</script>
+</body>
+</html>

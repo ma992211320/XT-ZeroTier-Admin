@@ -1,0 +1,37 @@
+{
+  "version": "CS3.1.0",
+  "component": "RustDesk 1.5.0 x64 (downloaded/imported on first use, not bundled)",
+  "transport": "RustDesk configured infrastructure; fresh default public; P2P first with relay fallback",
+  "dedicated_server_deployed": false,
+  "checks_passed": [
+    "Go remoteassist tests",
+    "Go remoteassist race check",
+    "Go remoteassist vet",
+    "existing beta build checks",
+    "remote UI interaction checks (jsdom)",
+    "Windows x64 production cross-compilation",
+    "Windows native installer cross-compilation",
+    "download channel selection",
+    "5 existing stable artifacts retain hashes",
+    "PHP download view lint with -n"
+  ],
+  "not_verified": [
+    "Windows runtime / first component download",
+    "two-machine consent/password and reverse control",
+    "unattended / UAC / lock screen",
+    "actual direct / relay switching",
+    "public download HTTP reachability"
+  ],
+  "artifacts": [
+    {
+      "file": "测试版-品茗远程协助诊断-Setup-CS3.1.0.exe",
+      "size": 16791552,
+      "sha256": "2e5d43f49182c860c235ac22b5aa7f0635c288be81a4ac8e12674e6fc4fb7c32"
+    },
+    {
+      "file": "测试版-品茗远程协助诊断-CS3.1.0.exe",
+      "size": 12697088,
+      "sha256": "f6fe2d59705d7416212b3a8bf690b11030b16cb3df17d038977e9818413ea55f"
+    }
+  ]
+}

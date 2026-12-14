@@ -1,0 +1,17 @@
+#!/bin/sh
+# 安装后：启动后台服务（开机自启），再给当前登录的用户打开设置网页。
+PLIST=/Library/LaunchDaemons/com.xt.remoteprint.plist
+/usr/sbin/chown root:wheel "$PLIST"
+/bin/chmod 644 "$PLIST"
+/bin/mkdir -p "/Library/Application Support/XTRemotePrint"
+
+/bin/launchctl bootout system/com.xt.remoteprint 2>/dev/null || true
+/bin/launchctl enable system/com.xt.remoteprint
+/bin/launchctl bootstrap system "$PLIST" || /bin/launchctl kickstart -k system/com.xt.remoteprint
+
+USER_NAME=$(/usr/bin/stat -f %Su /dev/console)
+if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ] && [ "$USER_NAME" != "loginwindow" ]; then
+	USER_ID=$(/usr/bin/id -u "$USER_NAME")
+	( sleep 3; /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -u "$USER_NAME" /usr/bin/open "http://127.0.0.1:9641/" ) >/dev/null 2>&1 &
+fi
+exit 0

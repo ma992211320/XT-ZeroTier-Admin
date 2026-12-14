@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "go": {
+    "version": "1.27.3",
+    "minimum": "1.27.0",
+    "file": "go1.27.3.windows-amd64.zip",
+    "url": "https://go.dev/dl/go1.27.3.windows-amd64.zip",
+    "sha256": "f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff"
+  },
+  "winres": {
+    "module": "github.com/tc-hib/go-winres",
+    "version": "v0.3.3"
+  },
+  "inno": {
+    "version": "6.7.4",
+    "minimum": "6.5.0",
+    "file": "innosetup-6.7.4.exe",
+    "url": "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe",
+    "sha256": "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
+  }
+}

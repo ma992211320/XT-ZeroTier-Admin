@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+import json
+import sys
+sys.path.insert(0, '/usr/lib/kjrouter')
+
+METHODS = {'status': {}, 'login': {'email': 'String', 'password': 'String', 'name': 'String'},
+           'configure': {'mode': 'String', 'networks': 'Array'}, 'sync': {}, 'logout': {}, 'update': {}}
+if len(sys.argv) > 1 and sys.argv[1] == 'list':
+    print(json.dumps(METHODS))
+elif len(sys.argv) > 2 and sys.argv[1] == 'call' and sys.argv[2] in METHODS:
+    try:
+        # A status poll must not load TLS, tar archives, thread pools, or networking code.
+        from device_status import read_status
+        from_agent = sys.argv[2] != 'status'
+        if from_agent:
+            from agent import AgentError, locked_dispatch
+        data = json.loads(sys.stdin.read(16385) or '{}')
+        if not isinstance(data, dict):
+            raise ValueError('请求格式不正确')
+        result = locked_dispatch(sys.argv[2], data) if from_agent else read_status()
+        print(json.dumps({'ok': True, 'data': result}, ensure_ascii=False))
+    except Exception as error:
+        known = isinstance(error, ValueError) or ('AgentError' in globals() and isinstance(error, AgentError))
+        print(json.dumps({'ok': False, 'message': str(error) if known else '操作失败，请检查插件依赖'}, ensure_ascii=False))
+else:
+    print(json.dumps({'ok': False, 'message': '不支持的操作'}))

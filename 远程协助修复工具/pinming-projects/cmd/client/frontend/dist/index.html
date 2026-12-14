@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>XT项目管理 · 用户端</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="app">
+
+  <header class="titlebar">
+    <div class="titlebar-drag" id="titleDrag">
+      <span class="titlebar-name">XT项目管理 · 用户端 <span id="titleVer"></span></span>
+    </div>
+    <div class="titlebar-right">
+      <button type="button" class="acct-bar" id="acctBar" title="注册或登录本站账号">注册/登录</button>
+      <button type="button" class="winbtn" id="winMin" title="最小化" aria-label="最小化">─</button>
+      <button type="button" class="winbtn" id="winMax" title="最大化" aria-label="最大化">□</button>
+      <button type="button" class="winbtn close" id="winClose" title="关闭" aria-label="关闭">×</button>
+    </div>
+  </header>
+
+  <header class="top">
+    <span class="logo">XT项目管理</span>
+    <span class="conn" id="connBox">
+      <span class="dot bad" id="connDot"></span>
+      <button type="button" class="conn-name" id="connText">未连接</button>
+      <button type="button" class="conn-more" id="connOthers" hidden></button>
+      <div class="drop-menu conn-menu" id="connMenu" hidden></div>
+    </span>
+    <span class="find-box" id="findBox" hidden>
+      <input type="text" id="findQ" placeholder="搜索全部文件名" spellcheck="false" autocomplete="off" />
+      <div class="find-menu" id="findMenu" hidden></div>
+    </span>
+    <span class="spacer"></span>
+    <button class="btn sm" id="btnSettings">设置</button>
+    <button class="btn sm" id="btnReload">刷新</button>
+    <button class="btn sm" id="btnConnDlg">连接设置</button>
+    <button class="btn sm" id="btnUpdate" title="检查是否有新版本">检查更新</button>
+  </header>
+
+  <div class="banner warn" id="notice" hidden></div>
+
+  <div class="body">
+    <!-- 第 1 层：共享 -->
+    <aside class="col shares">
+      <button type="button" class="drive-entry" id="driveEntry">
+        我的网盘
+        <span class="meta">个人文件夹 · 打开加锁</span>
+      </button>
+      <button type="button" class="drive-entry task-entry" id="taskEntry" hidden>
+        我的任务 <span class="task-badge" id="taskBadge" hidden></span>
+        <span class="meta">派给我的项目进度</span>
+      </button>
+      <button type="button" class="drive-entry task-entry" id="cloudEntry" hidden>
+        云端 <span class="cloud-tag">测试</span>
+        <span class="meta">储存端离线时继续上传、下载</span>
+      </button>
+      <div class="col-head">共享文件夹</div>
+      <div id="shareList"></div>
+      <button type="button" class="recycle-entry" id="btnRecycle">回收站</button>
+    </aside>
+
+    <!-- 第 2 层：项目 -->
+    <aside class="col projects">
+      <div class="col-head">
+        <span id="projColTitle">项目</span>
+        <span class="spacer"></span>
+        <button class="btn sm primary" id="btnNewProject" disabled>新建</button>
+        <button class="btn sm primary" id="btnMkdir" hidden disabled>新建文件夹</button>
+      </div>
+      <input type="text" class="col-search" id="projectQ" placeholder="搜索项目名称" spellcheck="false" />
+      <select class="col-search" id="projTypeFilter" hidden></select>
+      <div id="projectList"></div>
+    </aside>
+
+    <!-- 第 3 层：分类与文件 -->
+    <section class="files">
+      <div class="task-bar" id="taskBar" hidden></div>
+      <div class="tabs" id="catTabs" hidden></div>
+      <div class="toolbar crumb-row">
+        <span class="crumb" id="crumb">请先在左侧选择共享和项目</span>
+        <input type="text" class="file-search" id="fileQ" placeholder="搜索文件名（含下级）" title="搜索当前文件夹及以下所有文件" spellcheck="false" />
+      </div>
+      <div class="toolbar act-row">
+        <div class="drop-wrap" id="uploadWrap">
+          <button type="button" class="btn primary" id="btnUploadMenu" disabled>上传 ▾</button>
+          <div class="drop-menu" id="uploadMenu" hidden>
+            <button type="button" id="btnUpload" disabled>上传文件</button>
+            <button type="button" id="btnUploadDir" disabled>上传文件夹</button>
+          </div>
+        </div>
+        <button class="btn" id="btnDownload" disabled>下载所选</button>
+        <button class="btn" id="btnZip" disabled>打包下载</button>
+        <button class="btn" id="btnMove" disabled>移动所选</button>
+        <button class="btn danger" id="btnDelete" disabled>删除所选</button>
+        <button class="btn danger" id="btnPurgeAll" hidden disabled>清空回收站</button>
+        <span class="spacer" style="flex:1"></span>
+        <span class="ftype-filter" id="fileTypeFilter" role="group" aria-label="按类型筛选">
+          <button type="button" data-kind="" class="on">全部</button>
+          <button type="button" data-kind="image">图片</button>
+          <button type="button" data-kind="pdf">PDF</button>
+          <button type="button" data-kind="zip">压缩包</button>
+        </span>
+        <span class="view-wrap">
+          <button class="btn" id="btnView" type="button">查看</button>
+        </span>
+      </div>
+      <div class="file-workspace" id="fileWorkspace">
+        <div class="list" id="fileArea"></div>
+        <aside class="file-pane" id="detailsPane" hidden>
+          <div class="pane-title">详细信息</div>
+          <div class="pane-body" id="detailsPaneBody"></div>
+        </aside>
+        <aside class="file-pane" id="previewPane" hidden>
+          <div class="pane-title">预览</div>
+          <div class="pane-body" id="previewPaneBody"></div>
+        </aside>
+      </div>
+    </section>
+    <section class="page-view" id="taskPage" hidden>
+      <div class="page-head">
+        <h2>我的任务</h2>
+        <span class="hint" style="margin:0">派给你的项目进度。按 未开始 → 进行中 → 已完成 推进。</span>
+        <span class="spacer"></span>
+        <button class="btn sm" id="btnMtReload">刷新</button>
+      </div>
+      <div class="task-tabs" id="mtTabs">
+        <button type="button" class="tab on" data-mt="todo">未完成 <span id="mtTodoN"></span></button>
+        <button type="button" class="tab" data-mt="done">已完成 <span id="mtDoneN"></span></button>
+        <button type="button" class="tab" data-mt="all">全部</button>
+      </div>
+      <div class="page-scroll">
+        <table class="mem-table wide"><thead><tr>
+          <th>项目</th><th>进度节点</th><th style="width:90px">状态</th><th style="width:170px">时间</th><th style="width:180px">操作</th>
+        </tr></thead><tbody id="mtBody"></tbody></table>
+      </div>
+    </section>
+
+    <section class="page-view" id="cloudPage" hidden>
+      <div class="page-head">
+        <button class="btn sm" id="btnCloudBack">← 返回文件</button>
+        <h2>云端</h2>
+        <span class="hint" id="cloudSummary" style="margin:0"></span>
+        <span class="spacer"></span>
+        <button class="btn sm" id="btnCloudReload">刷新</button>
+      </div>
+      <div class="cloud-note" id="cloudNote"></div>
+      <div class="cloud-pick">
+        <select id="cloudShare" title="共享"></select>
+        <select id="cloudProject" title="项目"></select>
+        <span class="cloud-cats" id="cloudCats"></span>
+        <button class="btn sm" id="btnCloudNewProject" hidden>＋ 新建项目</button>
+      </div>
+      <div class="toolbar act-row">
+        <span class="crumb" id="cloudCrumb"></span>
+        <span class="spacer" style="flex:1"></span>
+        <button class="btn primary" id="btnCloudUpload" disabled>上传文件到这里</button>
+        <button class="btn" id="btnCloudDownload" disabled>下载所选</button>
+      </div>
+      <div class="page-scroll">
+        <table class="mem-table wide cloud-table"><thead><tr>
+          <th style="width:28px"><input type="checkbox" id="cloudAll" /></th>
+          <th>名称</th><th style="width:90px">大小</th><th style="width:150px">状态</th><th style="width:90px">上传人</th><th style="width:140px">时间</th>
+        </tr></thead><tbody id="cloudBody"></tbody></table>
+        <div class="cloud-empty" id="cloudEmpty" hidden></div>
+      </div>
+    </section>
+
+    <section class="page-view settings-page" id="settingsPage" hidden>
+      <div class="page-head">
+        <button class="btn sm" id="btnBackFiles">← 返回文件</button>
+        <h2>设置</h2>
+      </div>
+      <div class="page-split">
+        <nav class="page-nav" id="setTabs">
+          <button type="button" class="tab" data-set="conn">连接</button>
+          <button type="button" class="tab on" data-set="window">窗口</button>
+          <button type="button" class="tab" data-set="drive">我的网盘</button>
+          <button type="button" class="tab" data-set="places">此电脑</button>
+          <button type="button" class="tab" data-set="members" id="setTabMembers" hidden>成员</button>
+        </nav>
+        <div class="page-main" id="setBody">
+          <div id="set-conn" hidden>
+            <h3>连接储存端</h3>
+            <p class="hint">储存端是存放项目文件的那台机器。两台机器要在同一个 ZeroTier 网络里。</p>
+            <p class="hint" id="ztHint" style="margin-top:0"></p>
+            <div class="row" id="ztNwidRow" hidden>
+              <label class="lbl">网络 ID</label>
+              <input type="text" id="ztNwid" class="mono" maxlength="16" style="width:200px" placeholder="16位十六进制" spellcheck="false" />
+              <button class="btn primary" id="btnZTInstall" hidden>安装 ZeroTier</button>
+              <button class="btn primary" id="btnZTJoin" hidden>加入网络</button>
+            </div>
+            <div class="banner warn zt-auth" id="ztAuthBox" hidden>
+              <div><span class="dot wait"></span><b>等待授权通过</b></div>
+              <div class="hint" style="margin:6px 0 8px">把下面这句话发给管理员。管理员授权后，本机会自动申请使用储存端。</div>
+              <div class="row" style="margin:0">
+                <input type="text" id="ztAuthMsg" readonly style="flex:1;min-width:0" />
+                <button class="btn primary" id="btnCopyZTMsg">复制</button>
+              </div>
+            </div>
+            <div class="banner warn" id="connPendingBox" hidden>
+              <div><span class="dot wait"></span><b>已申请使用储存端，等待管理员通过</b></div>
+              <div class="hint" id="connPendingText" style="margin:6px 0 0">请联系储存端管理员授权，通过后会自动连接。</div>
+            </div>
+            <div class="row">
+              <button class="btn primary" id="btnDiscover">自动查找</button>
+              <span id="discoverNote" class="hint" style="margin:0"></span>
+            </div>
+            <div id="foundList"></div>
+            <div class="row">
+              <label class="lbl">储存端 IP</label>
+              <input type="text" id="connHost" class="mono" style="width:200px" placeholder="192.168.42.10" spellcheck="false" />
+              <label class="lbl" style="min-width:auto">端口</label>
+              <input type="number" id="connPort" value="7820" style="width:90px" />
+              <button class="btn primary" id="btnDoConnect">连接</button>
+            </div>
+            <p class="hint" id="myAddrs"></p>
+          </div>
+          <div id="set-window">
+            <p class="hint">点右上角关闭时，可缩到右下角托盘（任务栏不占位）或退出。左边最小化仍进任务栏。</p>
+            <p class="hint" id="winNeedLogin" hidden>请先登录本站账号后再开启网盘同步。</p>
+            <div class="row">
+              <label class="lbl">关闭窗口</label>
+              <label class="chk"><input type="radio" name="closeAction" value="ask" /> 每次询问</label>
+              <label class="chk"><input type="radio" name="closeAction" value="tray" /> 缩到托盘</label>
+              <label class="chk"><input type="radio" name="closeAction" value="quit" /> 退出</label>
+            </div>
+            <div class="row">
+              <label class="lbl">开机自启</label>
+              <label class="chk"><input type="checkbox" id="winAutoStart" /> 登录 Windows 时启动用户端</label>
+            </div>
+            <p class="hint" id="winAutoHint"></p>
+          </div>
+          <div id="set-drive" hidden>
+            <p class="hint">选本机文件夹，和储存端网盘对齐。Word 谁先开谁可写，另一台请勿保存。</p>
+            <p class="hint" id="driveNeedLogin" hidden>请先登录本站账号后再开启网盘同步。</p>
+            <div class="row">
+              <label class="lbl">同步目录</label>
+              <input type="text" id="driveFolder" class="mono" style="flex:1" readonly placeholder="未选择" />
+              <button class="btn sm" id="btnPickDrive">选择</button>
+              <button class="btn sm" id="btnClearDrive" hidden>清除</button>
+            </div>
+            <div class="row">
+              <label class="lbl">双向同步</label>
+              <label class="chk"><input type="checkbox" id="driveSyncOn" /> 每 5 秒与储存端对齐（需登录本站）</label>
+            </div>
+            <div class="row" id="driveDeleteGuard" hidden>
+              <label class="lbl">删除确认</label>
+              <span class="hint" id="driveDeleteHint" style="flex:1">检测到大量删除已暂停</span>
+              <button class="btn sm" id="btnConfirmDriveDeletes">确认执行删除</button>
+            </div>
+            <p class="hint" id="driveStatus"></p>
+          </div>
+          <div id="set-places" hidden>
+            <p class="hint" id="placeNeedLogin" hidden>请先登录本站账号后再管理「此电脑」网络位置。</p>
+            <div id="placeBlock">
+              <p class="hint">每个共享单独决定要不要出现在「此电脑 → 网络位置」。新共享默认不挂，需要时再勾选或点左侧的「此电脑」。</p>
+              <div id="placeShareList" class="place-list"></div>
+              <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
+                <button class="btn sm" id="btnOpenPC">打开此电脑</button>
+                <button class="btn sm" id="btnPlaceDoctor">自检</button>
+                <button class="btn sm" id="btnFixWebClient" hidden>修复 WebClient</button>
+              </div>
+              <div id="placeDoctor" class="place-doctor" hidden></div>
+              <p class="hint" id="placeHint">关掉软件后入口还在，点开会提示先打开用户端。</p>
+            </div>
+          </div>
+          <div id="set-members" hidden>
+            <p class="hint" id="memRoleLine"></p>
+            <p class="hint" id="memErr" style="color:var(--danger)" hidden></p>
+            <div class="mem-sec" id="memPendingSec" hidden>
+              <div class="mem-title">待批准设备</div>
+              <table class="mem-table"><tbody id="memPending"></tbody></table>
+            </div>
+            <div class="mem-sec">
+              <div class="mem-title">
+                成员权限
+                <span class="hint mem-sub">勾选后点「批量设置权限」，所选账号名下所有电脑一起生效。管理员、副管理员不受勾选限制。</span>
+              </div>
+              <table class="mem-table">
+                <thead><tr>
+                  <th style="width:28px"><input type="checkbox" id="memAll" title="全选可改的成员" /></th>
+                  <th>成员</th><th style="width:76px">身份</th><th>权限</th><th style="width:96px" id="memDeputyHead">副管理员</th>
+                </tr></thead>
+                <tbody id="memRows"></tbody>
+              </table>
+            </div>
+            <div class="mem-sec" id="memUnverSec" hidden>
+              <div class="mem-title">
+                未登录本站的设备
+                <span class="hint mem-sub">旧版用户端或未登录本站。只能按电脑单独改，登录后会自动归到账号下。</span>
+              </div>
+              <table class="mem-table"><tbody id="memUnver"></tbody></table>
+            </div>
+            <div class="row" style="gap:8px;margin-top:8px">
+              <button class="btn sm primary" id="btnMemBatch" disabled>批量设置权限</button>
+              <button class="btn sm" id="btnMemSaveDeputies" hidden>保存副管理员</button>
+              <button class="btn sm" id="btnMemReload">刷新</button>
+              <span class="hint" id="memSel" style="margin:0"></span>
+            </div>
+            <div class="mem-editor" id="memEditor" hidden>
+              <div class="mem-title" id="memEditorTitle">设置权限</div>
+              <table class="mem-table">
+                <thead><tr>
+                  <th>共享</th>
+                  <th><label><input type="checkbox" data-mem-all="download" /> 下载</label></th>
+                  <th><label><input type="checkbox" data-mem-all="upload" /> 上传</label></th>
+                  <th><label><input type="checkbox" data-mem-all="delete" /> 删除</label></th>
+                  <th><label><input type="checkbox" data-mem-all="move" /> 移动</label></th>
+                  <th><label title="项目右键「已存档」关闭云端快照，会删掉云端副本"><input type="checkbox" data-mem-all="cloud" /> 关闭云端</label></th>
+                </tr></thead>
+                <tbody id="memEditorRows"></tbody>
+              </table>
+              <div class="row" style="gap:8px;justify-content:flex-end">
+                <button class="btn sm" id="btnMemEditCancel">取消</button>
+                <button class="btn sm primary" id="btnMemEditOk">应用</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <div id="offlineMask" hidden>
+      <div class="offline-card">
+        <div id="offlineMaskText">储存端已下线</div>
+        <div class="offline-cloud" id="offlineCloud" hidden>
+          <p>文件可以先传到云端，储存端恢复后自动收回。</p>
+          <button type="button" class="btn primary" id="btnOfflineCloud">打开云端</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 传输队列 -->
+  <div class="tray collapsed" id="tray">
+    <div class="tray-head" id="trayHead">
+      <span id="trayTitle">传输队列</span>
+      <span class="spacer"></span>
+      <button class="btn sm" id="btnPauseAll" disabled>全部暂停</button>
+      <button class="btn sm" id="btnCancelAll" disabled>全部取消</button>
+      <button class="btn sm" id="btnOpenDir">打开下载目录</button>
+      <button class="btn sm" id="btnClearJobs">清除已完成</button>
+      <span id="trayArrow">▲</span>
+    </div>
+    <div class="tray-body" id="trayBody"></div>
+  </div>
+</div>
+
+<!-- 本站注册 / 登录 -->
+<div class="overlay" id="dlgAcct" hidden>
+  <div class="dialog">
+    <h2 id="acctTitle">登录</h2>
+    <p class="hint" id="acctHint">使用本站邮箱和密码。注册请填真实姓名；登录后会自动绑定本机 ZeroTier，不必手填节点 ID。</p>
+    <div id="acctLogin">
+      <div class="row"><label class="lbl">邮箱</label><input type="text" id="acctEmail" style="flex:1" autocomplete="username" /></div>
+      <div class="row"><label class="lbl">密码</label><input type="password" id="acctPass" style="flex:1" autocomplete="current-password" /></div>
+      <div class="row" id="acctRememberRow"><label class="lbl"></label><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="acctRemember" /> 记住密码</label></div>
+    </div>
+    <div id="acctReg" hidden>
+      <div class="row"><label class="lbl">类型</label>
+        <select id="regType" style="flex:1">
+          <option value="personal">个人用户</option>
+          <option value="company">公司用户</option>
+        </select>
+      </div>
+      <div class="row" id="regCompanyRow" hidden><label class="lbl">公司名称</label><input type="text" id="regCompany" style="flex:1" maxlength="80" /></div>
+      <div class="row"><label class="lbl">姓名</label><input type="text" id="regName" style="flex:1" placeholder="2～32 个字" /></div>
+      <div class="row"><label class="lbl">邮箱</label><input type="email" id="regEmail" style="flex:1" maxlength="100" autocomplete="email" /></div>
+      <div class="row"><label class="lbl" for="regEmailCode">邮箱验证码</label><input type="text" id="regEmailCode" style="flex:1;min-width:0" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位邮箱验证码" /><button type="button" class="btn" id="regEmailSend" style="flex:none;white-space:nowrap">获取验证码</button></div>
+      <p class="hint" id="regEmailStatus" role="status" aria-live="polite">验证码 5 分钟有效，请先验证注册邮箱。</p>
+      <div class="row"><label class="lbl">密码</label><input type="password" id="regPass" style="flex:1" autocomplete="new-password" /></div>
+      <div class="row"><label class="lbl">确认密码</label><input type="password" id="regPass2" style="flex:1" autocomplete="new-password" /></div>
+      <div class="row"><label class="lbl">邀请码</label><input type="text" id="regInvite" style="flex:1" placeholder="可选" /></div>
+    </div>
+    <p class="hint" id="acctErr" style="color:var(--danger);margin:0 0 8px" hidden></p>
+    <div class="actions">
+      <button class="btn" id="acctSwitch">没有账号？注册</button>
+      <button class="btn" id="acctCancel">取消</button>
+      <button class="btn primary" id="acctOk">登录</button>
+    </div>
+  </div>
+</div>
+<div class="overlay" id="dlgAcctMe" hidden>
+  <div class="dialog">
+    <h2>已登录</h2>
+    <div class="acct-info">
+      <div><span class="hint">账号</span><b id="acctMeName"></b> <span class="hint" id="acctMeEmail"></span></div>
+      <div><span class="hint">会员</span><span id="acctMeMember"></span></div>
+      <div><span class="hint">余额</span><span id="acctMeBal"></span></div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="acctMeMemberBtn" hidden>开通会员</button>
+      <button class="btn" id="acctMeSite">打开网站</button>
+      <button class="btn" id="acctMeClose">关闭</button>
+      <button class="btn danger" id="acctMeOut">退出登录</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="dlgClose" hidden>
+  <div class="dialog" style="width:420px">
+    <h2>关闭窗口</h2>
+    <p class="hint">最小化会缩到右下角托盘，任务栏不再显示。退出则结束用户端。</p>
+    <label class="chk"><input type="checkbox" id="closeRemember" /> 以后都这样</label>
+    <div class="actions">
+      <button class="btn" id="btnCloseCancel">取消</button>
+      <button class="btn" id="btnCloseTray">最小化</button>
+      <button class="btn danger" id="btnCloseQuit">退出</button>
+    </div>
+  </div>
+</div>
+<!-- 扫描共享上传撞名 -->
+<div class="overlay" id="dlgSameName" hidden>
+  <div class="dialog" style="width:460px">
+    <h2>已有同名文件 <span class="hint" id="snCount" style="font-weight:normal"></span></h2>
+    <p class="hint" id="snHint"></p>
+    <div class="row">
+      <label class="lbl">另存为</label>
+      <input type="text" id="snName" style="flex:1" />
+    </div>
+    <p class="hint" id="snTip" style="margin:0 0 8px">直接点「重命名保存」即用默认名字。替换会覆盖原文件，储存端会自动存档旧文件。</p>
+    <label class="chk" id="snAllRow"><input type="checkbox" id="snAll" /> 后面的同名文件都这样处理</label>
+    <div class="actions">
+      <button class="btn" id="btnSnCancel">取消上传</button>
+      <button class="btn" id="btnSnSkip">跳过</button>
+      <button class="btn danger" id="btnSnReplace">替换</button>
+      <button class="btn primary" id="btnSnRename">重命名保存</button>
+    </div>
+  </div>
+</div>
+<div class="overlay" id="dlgUpdate" hidden>
+  <div class="dialog" style="width:420px">
+    <h2>发现新版本</h2>
+    <p class="hint" id="updateText"></p>
+    <div class="actions">
+      <button class="btn" id="btnUpdateLater">稍后</button>
+      <button class="btn primary" id="btnDoUpdate">立即更新</button>
+    </div>
+  </div>
+</div>
+<!-- 新建项目 -->
+<div class="overlay" id="dlgProject" hidden>
+  <div class="dialog">
+    <h2>新建项目</h2>
+    <p class="hint" id="npHint">勾选这个项目需要哪些分类，建好后会在储存端生成对应的文件夹。</p>
+    <div class="row" id="npTypeRow" hidden style="align-items:flex-start">
+      <label class="lbl">业务类型</label>
+      <div class="chips" id="npTypes" style="flex:1"></div>
+    </div>
+    <div class="row">
+      <label class="lbl">项目名称</label>
+      <input type="text" id="npName" style="flex:1" placeholder="例如：示例工程三期" />
+    </div>
+    <div class="row" style="align-items:flex-start">
+      <label class="lbl">包含分类</label>
+      <div class="chips" id="npCats" style="flex:1"></div>
+    </div>
+    <p class="hint" id="npPath" style="margin:0 0 8px"></p>
+    <div class="actions">
+      <button class="btn" id="btnNpCancel">取消</button>
+      <button class="btn primary" id="btnNpOK">创建</button>
+    </div>
+  </div>
+</div>
+<div class="overlay" id="dlgSetType" hidden>
+  <div class="dialog">
+    <h2>改业务类型</h2>
+    <p class="hint" id="stHint">选择这个项目要落到哪个业务类型下。</p>
+    <div class="chips" id="stTypes"></div>
+    <div class="actions">
+      <button class="btn" id="btnStCancel">取消</button>
+      <button class="btn primary" id="btnStOK">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 创建 / 编辑任务 -->
+<div class="overlay" id="dlgTaskEdit" hidden>
+  <div class="dialog task-dlg">
+    <h2 id="teTitle">创建任务</h2>
+    <p class="hint">进度名称自由填写，从上到下就是先后顺序。每条进度可派给一人或多人；多人时填上分工（如 土建、安装）。负责人只能从本储存端已登录本站的成员里选。</p>
+    <div id="teSteps" class="te-steps"></div>
+    <div class="row" style="gap:6px">
+      <button class="btn sm primary" id="btnTeAddStep">＋ 添加进度</button>
+      <span class="hint" style="margin:0">常用：</span>
+      <span class="chips" id="teQuick"></span>
+    </div>
+    <p class="hint" id="teErr" style="color:var(--danger)" hidden></p>
+    <div class="actions">
+      <button class="btn" id="btnTeCancel">取消</button>
+      <button class="btn primary" id="btnTeSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 历史版本 -->
+<div class="overlay" id="dlgVersions" hidden>
+  <div class="dialog versions-dlg">
+    <h2 id="verTitle">历史版本</h2>
+    <p class="hint">
+      每次同名覆盖，旧文件都会自动存进储存端的版本库。还原时当前文件也会先存一份，
+      所以还原本身也可以撤销。
+    </p>
+    <div id="verList"></div>
+    <div class="actions">
+      <button class="btn" id="btnVerClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="ctxmenu" id="projMenu" hidden>
+  <button type="button" data-act="rename">重命名</button>
+  <button type="button" data-act="type">改业务类型</button>
+  <button type="button" data-act="move">移动</button>
+  <button type="button" data-act="zip">打包下载</button>
+  <button type="button" data-act="archive" hidden title="项目已存档：先把云端没取回的文件收回本地，再关闭云端快照">已存档（关闭云端快照）</button>
+  <button type="button" class="danger" data-act="delete">删除项目</button>
+</div>
+<div class="overlay" id="dlgMoveProject" hidden>
+  <div class="dialog">
+    <h2>移动到其他共享</h2>
+    <p class="hint" id="moveProjectHint">整个项目会搬到所选共享，操作记录和历史版本跟着走。</p>
+    <div class="chips" id="moveProjectShares"></div>
+    <div class="row" id="moveProjectTypeRow" hidden style="align-items:flex-start;margin-top:12px">
+      <label class="lbl">业务类型</label>
+      <div class="chips" id="moveProjectTypes" style="flex:1"></div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="btnMoveProjectCancel">取消</button>
+    </div>
+  </div>
+</div>
+<div class="overlay" id="dlgMove" hidden>
+  <div class="dialog">
+    <h2>移动到其他分类</h2>
+    <p class="hint" id="moveHint">把选中的文件挪到本项目的另一个分类。不进回收站，历史版本跟着走。</p>
+    <div class="chips" id="moveCats"></div>
+    <div class="actions">
+      <button class="btn" id="btnMoveCancel">取消</button>
+    </div>
+  </div>
+</div>
+<div class="ctxmenu" id="viewMenu" hidden>
+  <button type="button" data-view="xlarge">超大图标</button>
+  <button type="button" data-view="large">大图标</button>
+  <button type="button" data-view="medium">中图标</button>
+  <button type="button" data-view="small">小图标</button>
+  <button type="button" data-view="list">列表</button>
+  <button type="button" data-view="details">详细信息</button>
+  <button type="button" data-view="tiles">平铺</button>
+  <button type="button" data-view="content">内容</button>
+  <hr />
+  <button type="button" data-pane="detailsPane">详细信息窗格</button>
+  <button type="button" data-pane="previewPane">预览窗格</button>
+</div>
+<div class="ctxmenu" id="fileMenu" hidden>
+  <button type="button" data-act="open">打开</button>
+  <button type="button" data-act="mkdir">新建文件夹</button>
+  <button type="button" data-act="refresh">刷新</button>
+  <button type="button" data-act="zip">打包下载</button>
+  <button type="button" data-act="preview">在线查看</button>
+  <button type="button" data-act="rename">重命名</button>
+  <button type="button" data-act="download">下载文件</button>
+  <button type="button" data-act="delete" class="danger">删除</button>
+</div>
+<div class="overlay" id="dlgVideo" hidden>
+  <div class="dialog video-dlg">
+    <h2 id="videoTitle">在线观看</h2>
+    <video id="videoEl" controls preload="metadata"></video>
+    <div class="actions">
+      <button type="button" class="btn" id="btnVideoBack">后退10秒</button>
+      <button type="button" class="btn" id="btnVideoPlay">暂停</button>
+      <button type="button" class="btn" id="btnVideoFwd">前进10秒</button>
+      <button type="button" class="btn" id="btnVideoClose">关闭</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

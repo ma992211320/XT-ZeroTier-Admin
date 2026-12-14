@@ -1,0 +1,25 @@
+[Unit]
+Description=XT remote build task relay
+After=network.target
+
+[Service]
+Type=simple
+User=xtbuild
+Group=xtbuild
+WorkingDirectory=/var/lib/xt-build
+ExecStart=/opt/xt-build/xt-build server --config /etc/xt-build/server.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=xt-build
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/xt-build
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

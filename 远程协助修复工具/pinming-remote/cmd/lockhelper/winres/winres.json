@@ -1,0 +1,53 @@
+{
+  "RT_GROUP_ICON": {
+    "#3": {
+      "0000": [
+        "../../../build/lockhelper-icon/256.png",
+        "../../../build/lockhelper-icon/64.png",
+        "../../../build/lockhelper-icon/48.png",
+        "../../../build/lockhelper-icon/32.png",
+        "../../../build/lockhelper-icon/24.png",
+        "../../../build/lockhelper-icon/20.png",
+        "../../../build/lockhelper-icon/16.png"
+      ]
+    }
+  },
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": {
+        "identity": {
+          "name": "XTLockHelper",
+          "version": "1.0.16.0"
+        },
+        "description": "XT网络锁助手",
+        "minimum-os": "win10",
+        "execution-level": "as invoker",
+        "dpi-awareness": "per monitor v2",
+        "long-path-aware": true,
+        "use-common-controls-v6": true
+      }
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "fixed": {
+          "file_version": "1.0.16.0",
+          "product_version": "1.0.16.0"
+        },
+        "info": {
+          "0804": {
+            "ProductName": "XT网络锁助手",
+            "FileDescription": "XT网络锁助手",
+            "FileVersion": "1.0.16",
+            "ProductVersion": "1.0.16",
+            "OriginalFilename": "XTLockHelper.exe",
+            "LegalCopyright": "© 2026 XT团队 版权所有。禁止破解、修改授权校验或分发破解版本。",
+            "Comments": "jencli.ini 仅在备份后修改",
+            "CompanyName": "XT团队"
+          }
+        }
+      }
+    }
+  }
+}

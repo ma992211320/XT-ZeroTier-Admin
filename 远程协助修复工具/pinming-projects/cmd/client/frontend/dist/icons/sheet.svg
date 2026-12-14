@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M14 8h22l12 12v32a4 4 0 0 1-4 4H14a4 4 0 0 1-4-4V12a4 4 0 0 1 4-4z" fill="#E5F6EE" stroke="#1F8A4C" stroke-width="2"/>
+  <path d="M36 8v10a2 2 0 0 0 2 2h10" fill="#B7E4C7" stroke="#1F8A4C" stroke-width="2"/>
+  <path d="M16 26h22v16H16z" fill="#fff" stroke="#1F8A4C" stroke-width="1.4"/>
+  <path d="M16 31h22M16 36h22M23 26v16M30 26v16" stroke="#1F8A4C" stroke-width="1"/>
+  <rect x="8" y="40" width="28" height="14" rx="3" fill="#107C41"/>
+  <text x="22" y="47" text-anchor="middle" dominant-baseline="central" font-family="Arial,sans-serif" font-size="9" font-weight="700" fill="#fff">XLS</text>
+  <rect x="36" y="46" width="24" height="14" rx="3" fill="#1A6FB5"/>
+  <text x="48" y="53" text-anchor="middle" dominant-baseline="central" font-family="Arial,sans-serif" font-size="9" font-weight="700" fill="#fff">XT</text>
+</svg>

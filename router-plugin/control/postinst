@@ -1,0 +1,18 @@
+#!/bin/sh
+[ -n "$IPKG_INSTROOT" ] && exit 0
+mkdir -p /etc/kjrouter/zerotier
+chmod 700 /etc/kjrouter /etc/kjrouter/zerotier
+if [ ! -f /etc/kjrouter/device.json ]; then
+    (umask 077; echo '{}' > /etc/kjrouter/device.json)
+fi
+chmod 600 /etc/kjrouter/device.json
+if ! grep -qxF '/etc/kjrouter/' /etc/sysupgrade.conf 2>/dev/null; then
+    echo '/etc/kjrouter/' >> /etc/sysupgrade.conf
+fi
+rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
+rm -rf /tmp/luci-modulecache
+/etc/init.d/kjrouter enable
+if [ "$KJROUTER_UPGRADING" != 1 ]; then
+    (sleep 2; /etc/init.d/kjrouter restart; /etc/init.d/rpcd restart) >/dev/null 2>&1 &
+fi
+exit 0

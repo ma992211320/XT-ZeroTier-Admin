@@ -1,0 +1,4 @@
+#!/bin/sh
+# 升级安装前先停掉旧的后台服务，避免程序文件被占用。
+/bin/launchctl bootout system/com.xt.remoteprint 2>/dev/null || true
+exit 0

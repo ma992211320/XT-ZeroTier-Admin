@@ -1,0 +1,45 @@
+CREATE TABLE IF NOT EXISTS assist_access_settings (
+ id INT NOT NULL PRIMARY KEY,
+ network_id CHAR(16) NOT NULL,
+ lock_host VARCHAR(64) NOT NULL,
+ lock_port INT NOT NULL DEFAULT 7800
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS assist_sessions (
+ token_hash CHAR(64) NOT NULL PRIMARY KEY,
+ user_id INT NOT NULL,
+ expires_at DATETIME NOT NULL,
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY(user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS assist_devices (
+ id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ user_id INT NOT NULL,
+ network_id CHAR(16) NOT NULL,
+ node_id CHAR(10) NOT NULL,
+ device_hash CHAR(64) NOT NULL,
+ device_name VARCHAR(100) NOT NULL DEFAULT '',
+ access_type VARCHAR(16) NOT NULL DEFAULT 'pending',
+ state VARCHAR(16) NOT NULL DEFAULT 'pending',
+ expires_at DATETIME DEFAULT NULL,
+ last_seen_at DATETIME DEFAULT NULL,
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY network_node(network_id,node_id),
+ KEY expiry_job(access_type,state,expires_at),
+ KEY(user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS assist_activation_codes (
+ id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ code_hash CHAR(64) NOT NULL,
+ code_plain VARCHAR(48) DEFAULT NULL,
+ network_id CHAR(16) NOT NULL,
+ duration_days INT NOT NULL,
+ note VARCHAR(150) NOT NULL DEFAULT '',
+ state VARCHAR(16) NOT NULL DEFAULT 'unused',
+ used_by INT DEFAULT NULL,
+ device_id INT DEFAULT NULL,
+ used_at DATETIME DEFAULT NULL,
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY(code_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+INSERT IGNORE INTO assist_access_settings VALUES (1, '1111111111000001', '192.168.42.41', 7800);

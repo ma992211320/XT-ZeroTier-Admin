@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>XT远程修复助手</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<!-- ================= 自绘标题栏 ================= -->
+<header class="titlebar">
+  <div class="tb-app">
+    <span class="app-badge">品</span>
+    <span class="app-name">XT远程修复助手</span>
+    <span class="app-ver" id="appVer"></span>
+  </div>
+  <div class="tb-drag"></div>
+  <div class="tb-right">
+    <button id="btnLogin" class="login-btn" title="登录账号">
+      <svg viewBox="0 0 16 16" class="ic"><circle cx="8" cy="5" r="3"/><path d="M2.5 14c0-3 2.5-4.5 5.5-4.5s5.5 1.5 5.5 4.5"/></svg>
+      <span id="loginText">未登录</span>
+    </button>
+    <div class="win-btns">
+      <button id="winMin" class="wb" title="最小化"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+      <button id="winMax" class="wb" title="最大化"><svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7"/></svg></button>
+      <button id="winClose" class="wb close" title="关闭"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+  <!-- ================= 左侧导航 ================= -->
+  <nav class="sidebar">
+    <button class="nav-item active" data-page="pageConnect"><span>激活与连接</span></button>
+    <button class="nav-item" id="remoteNav" data-page="pageRemote" hidden><svg viewBox="0 0 16 16" class="ic"><rect x="1.5" y="2.5" width="13" height="9" rx="1"/><path d="M5 14h6M8 11.5V14M5 7h6M9 5l2 2-2 2"/></svg><span>远程协助</span></button>
+    <button class="nav-item" data-page="pageOverview">
+      <svg viewBox="0 0 16 16" class="ic"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg>
+      <span>概览</span>
+    </button>
+    <button class="nav-item" data-page="pageZt">
+      <svg viewBox="0 0 16 16" class="ic"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2.5 2 9.5 0 12M8 2C6 4.5 6 11.5 8 14"/></svg>
+      <span>ZeroTier</span>
+      <span class="nav-dot" id="navDotZt" hidden></span>
+    </button>
+    <button class="nav-item" data-page="pageLog">
+      <svg viewBox="0 0 16 16" class="ic"><path d="M3 2h7l3 3v9H3z"/><path d="M5.5 7h5M5.5 10h5"/></svg>
+      <span>检测日志</span>
+    </button>
+    <button class="nav-item" data-page="pageAuth">
+      <svg viewBox="0 0 16 16" class="ic"><circle cx="5.5" cy="8" r="2.5"/><path d="M8 8h6M12 8v2.5M10 8v2"/></svg>
+      <span>授权明细</span>
+    </button>
+    <button class="nav-item" data-page="pagePmNet">
+      <svg viewBox="0 0 16 16" class="ic"><rect x="3" y="3" width="10" height="10" rx="1"/><path d="M6 8h4M8 6v4"/></svg>
+      <span>网络锁设置</span>
+      <span class="nav-dot" id="navDotPmNet" hidden></span>
+    </button>
+    <button class="nav-item" data-page="pageInstall">
+      <svg viewBox="0 0 16 16" class="ic"><rect x="3" y="2" width="10" height="12" rx="1"/><path d="M6 5h4M6 8h4M6 11h3"/></svg>
+      <span>品茗已安装程序</span>
+    </button>
+
+    <div class="nav-gap"></div>
+
+    <button class="nav-item" data-page="pageSettings">
+      <svg viewBox="0 0 16 16" class="ic"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>
+      <span>设置</span>
+    </button>
+    <button class="nav-item" data-page="pageAbout">
+      <svg viewBox="0 0 16 16" class="ic"><circle cx="8" cy="8" r="6"/><path d="M8 7v4.5"/><circle cx="8" cy="4.8" r="0.6" fill="currentColor"/></svg>
+      <span>关于与更新</span>
+      <span class="nav-dot" id="navDotUpdate" hidden></span>
+    </button>
+  </nav>
+
+  <!-- ================= 主区 ================= -->
+  <main class="content">
+
+    <!-- 更新提示条（发现新版本时显示） -->
+    <div class="banner" id="updateBanner" hidden>
+      <span id="updateText"></span>
+      <button id="btnUpdate" class="primary sm">立即更新</button>
+      <button id="btnUpdateLater" class="sm">稍后</button>
+    </div>
+
+<section id="pageConnect" class="page active">
+      <div class="page-head"><h1>品茗网络锁快速连接</h1></div>
+      <div class="card"><div class="card-head"><div class="card-title" id="connectTitle">正在准备使用环境</div><span class="pill" id="connectPill">检查中</span></div>
+      <div class="quick-body"><p id="connectMessage" role="status" aria-live="polite">首次使用将自动安装并加入网络，请允许 Windows 管理员权限提示。</p>
+      <ol class="quick-steps"><li id="stepPrepare">准备网络</li><li id="stepActivate">验证授权</li><li id="stepConfigure">配置网络锁</li></ol>
+      <p id="connectAccount"></p><p id="connectNode"></p><p id="connectExpiry"></p>
+      <form id="assistLoginForm" class="quick-form" hidden><label>账号邮箱<input id="assistEmail" type="email" autocomplete="username" required placeholder="网站注册邮箱"></label><label>密码<input id="assistPassword" type="password" autocomplete="current-password" required></label><div><button class="primary" type="submit">登录</button> <button type="button" id="assistRegister">注册账号</button></div></form>
+      <form id="assistActivateForm" class="quick-form" hidden><label>激活码<input id="assistCode" autocomplete="off" maxlength="48" placeholder="粘贴卖家发来的激活码；续费也在这里兑换"></label><button class="primary" type="submit">激活并连接</button></form>
+      <div class="head-actions"><button id="assistRetry" class="primary">重新连接配置</button><button id="assistAdvanced">高级诊断</button><button id="assistLogout" hidden>退出登录</button></div>
+      <p class="quick-note">已有手动授权的设备可直接修复。员工节点按 ZeroTier ID 登记，无需客户激活码。仅在配置备份完成后写入设置；运行中的品茗请先关闭。</p>
+      </div></div>
+    </section>
+
+    <section id="pageRemote" class="page">
+      <div class="page-head"><div><h1>远程桌面协助</h1><p class="remote-subtitle">输入设备码连接对方，也可以把自己的设备码发给对方。</p></div><button id="remoteRefresh">刷新设备码</button></div>
+      <div class="remote-notice"><strong>双向协助 · 优先直连</strong><span>使用XT远程组件（基于 RustDesk 定制），内置本站 ID 与中继服务器，直连失败时自动走本站中继。双方都需升级到本版本；首次使用会卸载电脑上的官方 RustDesk，避免两套混用。</span></div>
+      <div class="remote-columns">
+        <div class="card remote-local"><div class="card-head"><div class="card-title">让对方协助我</div><span class="pill" id="remotePill">检查组件</span></div>
+          <div class="remote-body"><label class="remote-label" for="remoteLocalID">本机设备码</label><div class="remote-code-row"><input id="remoteLocalID" class="remote-code" readonly placeholder="请先准备并打开组件" aria-label="本机设备码"><button id="remoteCopy" disabled>复制</button></div>
+          <label class="remote-label" for="remoteLocalPassword">连接密码</label><div class="remote-code-row"><input id="remoteLocalPassword" class="remote-code" readonly placeholder="点下方「开启远程协助」生成" aria-label="连接密码"><button id="remotePasswordCopy" disabled>复制</button></div>
+          <p class="remote-muted">把设备码和连接密码发给对方，对方在XT远程修复助手里输入后直接看到本机桌面，本机不用打开任何窗口，开机即在线。密码泄露时点「换密码」，旧密码立即失效。</p>
+          <div class="head-actions"><button id="remoteEnable" class="primary" disabled>开启远程协助</button><button id="remotePasswordReset" disabled>换密码</button><button id="remoteOpen" disabled>打开远程窗口</button></div>
+          <p class="remote-muted">开启时弹一次管理员确认。有人在电脑前时，对方也可以不用密码「申请对方授权」，本机点接受即可。</p></div>
+        </div>
+        <div class="card"><div class="card-head"><div class="card-title">我来协助对方</div><span class="pill">双方同一软件</span></div>
+          <div class="remote-body"><form id="remoteForm"><label class="remote-label" for="remotePeerID">对方设备码</label><input id="remotePeerID" class="remote-peer" inputmode="numeric" autocomplete="off" maxlength="24" placeholder="例如：123 456 789" required>
+          <div class="remote-choices"><label><input type="radio" name="remoteMode" value="password" checked><span><strong>使用密码连接</strong><small>输入对方页面显示的连接密码，直接进入对方桌面。</small></span></label><label><input type="radio" name="remoteMode" value="consent"><span><strong>申请对方授权</strong><small>不用密码，对方屏幕右下角弹出接受窗口，点接受后协助。你这边弹出的密码框不用填。</small></span></label></div>
+          <div id="remotePeerPasswordBox"><label class="remote-label" for="remotePeerPassword">对方连接密码</label><input id="remotePeerPassword" class="remote-peer" autocomplete="off" maxlength="32" placeholder="对方页面上的 8 位连接密码"></div>
+          <button id="remoteConnect" class="primary" type="submit" disabled>连接</button></form>
+          <p class="remote-muted">被控端的安全设置决定是否接受申请或密码。切换控制方向时先结束上一场，再由另一方发起。</p>
+          <div class="remote-session-note"><strong>查看连接、结束协助</strong><p>画面在独立远程窗口显示。直连/中继和连接成功状态以该窗口为准；被控方可在连接管理窗口随时断开。</p><p>关闭XT远程修复助手窗口不会自动终止远程组件。结束后请在远程窗口断开；不需要接收连接时退出组件或停用后台服务。</p></div></div>
+        </div>
+      </div>
+      <div class="card"><div class="card-head"><div class="card-title">远程组件</div><span class="pill" id="remoteVersion">RustDesk</span></div><div class="remote-body"><p id="remoteMessage" role="status" aria-live="polite">正在检查远程组件…</p><div class="remote-progress" id="remoteProgressBox" hidden><progress id="remoteProgress" max="100"></progress><span id="remoteProgressText"></span></div>
+        <div class="head-actions"><button id="remotePrepare" class="primary">准备远程组件</button><button id="remoteImport">导入组件包</button><button id="remoteDownload">下载组件包</button></div>
+        <p class="remote-muted">仅 Windows 10/11 x64。组件从本站下载，下载和导入均校验 SHA256。下载不通时，用「下载组件包」在浏览器下载 .zip 后导入。</p>
+        <details class="remote-help"><summary>授权方式与自建服务器设置</summary><ol><li>被控方点一次「开启远程协助」：安装开机自启的后台服务并生成连接密码，之后不用打开任何窗口。卸载本软件时后台服务一并卸载。</li><li>控制方在本页输入对方设备码和连接密码，点「连接」后对方桌面在新窗口打开。申请授权时等待对方点接受。</li><li>本站 ID/中继服务器已内置在组件中，无需填写。若提示“对方离线或不存在”，请确认对方已升级到本版本并点过「开启远程协助」。</li><li>通过 ZeroTier IP 直连需在被控端单独开启直接 IP 访问，再在 RustDesk 窗口输入对方 IP。本页设备码连接走 RustDesk 自动协商，不依赖品茗网络锁激活。</li></ol><p>远程组件基于 RustDesk 1.5.0 源码定制（仅改程序名和内置服务器），采用 AGPL-3.0，源码公开。本软件不收集远程连接密码。<button id="remoteSource" class="sm">查看组件源码与许可证</button></p></details>
+      </div></div>
+    </section>
+
+    <!-- ---------- 概览 ---------- -->
+    <section id="pageOverview" class="page">
+      <div class="page-head">
+        <h1>概览</h1>
+        <div class="head-actions">
+          <label class="switch"><input id="chkAuto" type="checkbox" /><span>自动检测(30秒)</span></label>
+          <button id="btnCopy">复制报告</button>
+          <button id="btnGo" class="primary">开始检测</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">运行状态</div>
+          <span class="pill" id="pillTotal">未检测</span>
+        </div>
+        <div class="rows">
+          <div class="row" id="cardZt">
+            <span class="dot"></span>
+            <div class="row-main">
+              <div class="row-title">ZeroTier 网络</div>
+              <div class="row-text">点「开始检测」</div>
+            </div>
+            <span class="row-state">未测</span>
+          </div>
+          <div class="row" id="cardRun">
+            <span class="dot"></span>
+            <div class="row-main">
+              <div class="row-title">网络锁服务</div>
+              <div class="row-text">点「开始检测」</div>
+            </div>
+            <span class="row-state">未测</span>
+          </div>
+          <div class="row" id="cardLock">
+            <span class="dot"></span>
+            <div class="row-main">
+              <div class="row-title">远程读锁</div>
+              <div class="row-text">点「开始检测」</div>
+            </div>
+            <span class="row-state">未测</span>
+          </div>
+          <div class="row" id="cardBoxOverview">
+            <span class="dot"></span>
+            <div class="row-main">
+              <div class="row-title">品茗盒子 / 读锁工具</div>
+              <div class="row-text">检查中...</div>
+            </div>
+            <span class="row-state">—</span>
+          </div>
+          <div class="row" id="cardPmNetOverview">
+            <span class="dot"></span>
+            <div class="row-main">
+              <div class="row-title">本机网络锁设置</div>
+              <div class="row-text">检查中...</div>
+            </div>
+            <span class="row-state">—</span>
+          </div>
+        </div>
+        <div class="card-foot" id="conclusion">本工具默认只做连通与只读查询。盒子 PmNet 与各软件独立 jencli.ini 仅在确认并备份后才会改。</div>
+      </div>
+    </section>
+
+    <!-- ---------- ZeroTier ---------- -->
+    <section id="pageZt" class="page">
+      <div class="page-head">
+        <h1>ZeroTier</h1>
+        <div class="head-actions">
+          <button id="btnZtRefresh">刷新状态</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">接入状态</div>
+          <span class="pill" id="pillZt">检查中</span>
+        </div>
+        <div class="rows" id="ztSteps">
+          <div class="row" data-step="install">
+            <span class="dot"></span>
+            <div class="row-main"><div class="row-title">安装 ZeroTier</div><div class="row-text">检查中...</div></div>
+            <span class="row-state">—</span>
+          </div>
+          <div class="row" data-step="service">
+            <span class="dot"></span>
+            <div class="row-main"><div class="row-title">ZeroTier 服务</div><div class="row-text">检查中...</div></div>
+            <span class="row-state">—</span>
+          </div>
+          <div class="row" data-step="join">
+            <span class="dot"></span>
+            <div class="row-main"><div class="row-title">加入品茗网络</div><div class="row-text">检查中...</div></div>
+            <span class="row-state">—</span>
+          </div>
+          <div class="row" data-step="auth">
+            <span class="dot"></span>
+            <div class="row-main"><div class="row-title">管理员授权</div><div class="row-text">检查中...</div></div>
+            <span class="row-state">—</span>
+          </div>
+          <div class="row" data-step="category">
+            <span class="dot"></span>
+            <div class="row-main"><div class="row-title">网卡网络类别</div><div class="row-text">检查中...</div></div>
+            <span class="row-state">—</span>
+          </div>
+        </div>
+        <div class="card-actions">
+          <button id="btnZtInstall" class="primary">一键安装并加入网络</button>
+          <button id="btnZtPrivate" hidden>一键改为专用</button>
+        </div>
+        <div class="hint">安装、加网、改网络类别都需要管理员权限，操作时会弹一次 Windows 的 UAC 确认框。</div>
+      </div>
+
+      <!-- 只在「已加入但还没被授权」时显示；授权完成后自动隐藏 -->
+      <div class="card" id="cardEnroll" hidden>
+        <div class="card-head"><div class="card-title">登记使用人</div></div>
+        <div class="form-row">
+          <label>使用人姓名</label>
+          <input id="enrollName" type="text" class="mid" maxlength="50" placeholder="例如：张三电脑" spellcheck="false" />
+          <button id="btnEnroll" class="primary">登记到面板</button>
+        </div>
+        <div class="hint" id="enrollHint">登记后管理员在面板就能看到「姓名 + 节点 ID」，点一下授权即可分配 IP。工具本身不做授权。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div class="card-title">本机信息</div></div>
+        <div class="kv" id="ztInfo"></div>
+      </div>
+    </section>
+
+    <!-- ---------- 检测日志 ---------- -->
+    <section id="pageLog" class="page">
+      <div class="page-head">
+        <h1>检测日志</h1>
+        <div class="head-actions"><button id="btnCopy2">复制报告</button></div>
+      </div>
+      <div class="card grow-card"><pre id="log" class="log"></pre></div>
+    </section>
+
+    <!-- ---------- 授权明细 ---------- -->
+    <section id="pageAuth" class="page">
+      <div class="page-head">
+        <h1>授权明细</h1>
+        <div class="head-actions">
+          <button id="btnReadLock">重新读取网络锁</button>
+        </div>
+      </div>
+
+      <!-- 只在没找到读锁工具时显示：授权总数/到期日只能由盒子自带的 ReadLock.exe 读出 -->
+      <div class="card" id="cardBox" hidden>
+        <div class="card-head">
+          <div class="card-title">品茗盒子（读锁工具）</div>
+          <span class="pill" id="pillBox">检查中</span>
+        </div>
+        <div class="rows">
+          <div class="row" id="boxRow">
+            <span class="dot"></span>
+            <div class="row-main">
+              <div class="row-title">LockTool.exe</div>
+              <div class="row-text">检查中...</div>
+            </div>
+            <span class="row-state">—</span>
+          </div>
+        </div>
+        <div class="card-actions">
+          <button id="btnBoxInstall" class="primary">一键安装品茗盒子</button>
+        </div>
+        <div class="hint">授权总数与到期日来自品茗盒子 LockTool\\error.log（由 LockTool.exe 读锁写入）。点「重新读取网络锁」才会启动该工具；检测与自动刷新只读日志。安装包从管理面板下载（约 147 MB，校验哈希后安装），安装时会弹一次管理员确认框。</div>
+      </div>
+
+      <div class="card" id="authMetaCard">
+        <div class="kv" id="authMeta"></div>
+        <div class="hint" id="authStale" hidden>当前为历史数据（本次检测未刷新授权明文）。自动检测只刷新连通与会话，不会启动 LockTool。</div>
+      </div>
+      <div class="card grow-card"><div id="authTree" class="tree"></div></div>
+    </section>
+
+    <!-- ---------- 本机网络锁设置（PmNet / jencli.ini）---------- -->
+    <section id="pagePmNet" class="page">
+      <div class="page-head">
+        <h1>网络锁设置</h1>
+        <div class="head-actions">
+          <button id="btnPmNetRefresh">刷新</button>
+          <button id="btnPmNetRepair" class="primary">备份后一键修复</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">本机 PmNet / jencli.ini</div>
+          <span class="pill" id="pillPmNet">检查中</span>
+        </div>
+        <div class="rows" id="pmNetRows"></div>
+        <div class="hint" id="pmNetHint">只改 PmNet.exe 同目录的 jencli.ini，不改 Tools\LockTool 和 Tools\RockTool。业务软件自己的独立配置请到「品茗已安装程序」检测和修复。</div>
+      </div>
+    </section>
+
+    <!-- ---------- 品茗已安装程序 ---------- -->
+    <section id="pageInstall" class="page page-fill">
+      <div class="page-head">
+        <h1>品茗已安装程序</h1>
+        <span class="pill" id="pillInstall">未检测</span>
+        <div class="head-actions">
+          <button id="btnInstallPick">手动添加</button>
+          <button id="btnInstallCancel" hidden>取消扫描</button>
+          <button id="btnInstallBox">打开品茗盒子+</button>
+          <button id="btnInstallRefresh" class="primary">重新检测</button>
+        </div>
+      </div>
+
+      <div class="install-top">
+        <div class="stat-chips" id="installSummary"></div>
+        <div class="install-commons" id="installCommons"></div>
+        <div class="hint tight" id="installHint">业务软件在下方。独立 jencli.ini 在本页修复；共用盒子请到「网络锁设置」。</div>
+      </div>
+
+      <div class="card grow-card">
+        <div class="card-head"><div class="card-title">业务软件</div></div>
+        <div class="table-wrap" id="installTableWrap">
+          <table class="data-table install-table" id="installTable">
+            <thead>
+              <tr>
+                <th>软件名称</th>
+                <th>版本</th>
+                <th>安装路径</th>
+                <th>本机状态</th>
+                <th>盒子可见</th>
+                <th>锁配置</th>
+                <th>锁状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="installBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---------- 设置 ---------- -->
+    <section id="pageSettings" class="page">
+      <div class="page-head">
+        <h1>设置</h1>
+        <div class="head-actions"><button id="btnSaveSettings" class="primary">保存设置</button></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-title">连接参数</div></div>
+        <div class="kv" id="connKv"></div>
+        <input id="host" type="hidden" />
+        <input id="lockPort" type="hidden" />
+        <input id="agentPort" type="hidden" />
+        <div class="hint">锁主机与端口由出厂默认或本机 config.json 提供，界面不可改。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div class="card-title">管理面板</div></div>
+        <div class="kv" id="panelKv"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-title">读锁工具路径</div></div>
+        <div class="form-row">
+          <label>LockTool.exe</label>
+          <input id="setReadLock" type="text" class="grow" spellcheck="false" placeholder="留空＝自动查找（注册表 + 全盘符，LockTool 优先）" />
+          <button id="btnClearReadLock">清空</button>
+        </div>
+        <div class="hint">品茗盒子装在非常规目录时，点「重新读取网络锁」手动选一次会自动记在这里。</div>
+      </div>
+    </section>
+
+    <!-- ---------- 关于与更新 ---------- -->
+    <section id="pageAbout" class="page">
+      <div class="page-head">
+        <h1>关于与更新</h1>
+        <div class="head-actions"><button id="btnCheckUpdate" class="primary">检查更新</button></div>
+      </div>
+      <div class="card">
+        <div class="about">
+          <span class="app-badge big">品</span>
+          <div>
+            <div class="about-name">XT远程修复助手</div>
+            <div class="about-ver" id="aboutVer"></div>
+            <div class="about-desc">网络锁连通诊断、远程读锁、授权占用与本机已安装程序检测。除 ZeroTier / 品茗盒子一键安装、盒子 PmNet 与各软件独立 jencli.ini 备份修复外均为只读操作。</div>
+          </div>
+        </div>
+        <div class="kv" id="aboutKv"></div>
+        <div class="card-foot" id="updateStatus">点「检查更新」向面板查询最新版本。</div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<!-- ================= 状态栏 ================= -->
+<footer class="statusbar" id="statusbar">就绪。</footer>
+
+<!-- ================= 轻提示 ================= -->
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+<script src="connect.js"></script>
+<script src="remote.js"></script>
+</body>
+</html>

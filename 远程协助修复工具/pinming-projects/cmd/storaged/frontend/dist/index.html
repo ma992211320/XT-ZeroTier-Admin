@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>XT项目管理 · 储存端</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="app">
+
+  <header class="titlebar">
+    <div class="titlebar-drag" id="titleDrag">
+      <span class="titlebar-name">储存端 <span id="titleVer"></span></span>
+    </div>
+    <div class="titlebar-right">
+      <button type="button" class="acct-bar" id="acctBar" title="登录本站账号">未登录</button>
+      <button type="button" class="winbtn" id="winMin" title="最小化" aria-label="最小化">─</button>
+      <button type="button" class="winbtn" id="winMax" title="最大化" aria-label="最大化">□</button>
+      <button type="button" class="winbtn close" id="winClose" title="关闭" aria-label="关闭">×</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+  <aside class="side">
+    <div class="brand">
+      <div class="name">XT项目管理</div>
+      <div class="ver">储存端</div>
+    </div>
+    <nav class="nav">
+      <button data-page="wizard" id="navWizard" hidden>设置向导</button>
+      <button data-page="overview" class="on">概览</button>
+      <button data-page="machine">本机</button>
+      <button data-page="ztmall" id="navZt">网络</button>
+      <button data-page="shares">共享与项目</button>
+      <button data-page="perms">权限 <span class="badge" id="pendBadge" hidden>0</span></button>
+      <button data-page="drive">网盘</button>
+      <button data-page="caps">上传上限 <span class="badge" id="capBadge" hidden>0</span></button>
+      <button data-page="records">记录</button>
+    </nav>
+    <div class="side-foot">
+      <span class="dot off" id="svcDot"></span><span id="svcText">检查中…</span>
+      <button class="btn sm" id="btnUpdate">检查更新</button>
+      <div class="upd-hint" id="updHint" hidden></div>
+      <div class="upd-actions" id="updActions" hidden>
+        <button class="btn sm primary" id="btnDoUpdate">立即更新</button>
+        <button class="btn sm" id="btnUpdateLater">稍后</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+
+    <section class="page" id="page-wizard">
+      <h1>设置向导</h1>
+      <p class="sub">还没配齐。按清单到对应页完成，做完后这里会自动收起。</p>
+      <div class="banner warn" id="problem" hidden></div>
+      <div class="card">
+        <h3>还差这些</h3>
+        <ul class="checklist" id="wzList">
+          <li id="wzLic">授权：登录本站并激活本机</li>
+          <li id="wzRoot">本机：设置项目库目录</li>
+          <li id="wzSvc">本机：安装并启动服务</li>
+          <li id="wzNet">网络：加入 ZeroTier（可选，有网才能给成员连）</li>
+          <li id="wzShare">共享：建一个共享</li>
+          <li id="wzPerm">权限：批准成员设备</li>
+        </ul>
+        <div class="row">
+          <button class="btn primary" id="btnWzMachine">去本机</button>
+          <button class="btn" id="btnWzNet">去网络</button>
+          <button class="btn" id="btnWzShares">去共享</button>
+          <button class="btn" id="btnGoPerms">去权限</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="page on" id="page-overview">
+      <h1>概览</h1>
+      <p class="sub">服务、磁盘和待办。改配置请到「本机」或「网络」。</p>
+      <div class="banner warn" id="ovProblem" hidden></div>
+      <div class="card">
+        <h3>服务</h3>
+        <div class="kv" id="statusKV"></div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn" id="btnOvMachine">去本机</button>
+          <button class="btn" id="btnOvPerms">去权限</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>磁盘</h3>
+        <div class="kv"><div class="k">项目库所在卷</div><div class="v" id="diskText">—</div></div>
+        <div class="bar" id="diskBar"><i style="width:0%"></i></div>
+      </div>
+      <div class="card" id="cloudCard" hidden>
+        <h3>云端容量</h3>
+        <div class="kv">
+          <div class="k">已用 / 总容量</div><div class="v" id="cloudUsedText">—</div>
+          <div class="k">当前套餐</div><div class="v" id="cloudSubText">—</div>
+          <div class="k" id="cloudTrafficK" hidden>本月上传流量</div><div class="v" id="cloudTrafficUp" hidden>—</div>
+          <div class="k" id="cloudTrafficK2" hidden>本月下载流量</div><div class="v" id="cloudTrafficDown" hidden>—</div>
+        </div>
+        <div class="bar" id="cloudBar"><i style="width:0%"></i></div>
+        <div class="banner warn" id="cloudWarn" hidden style="margin-top:10px"></div>
+        <div class="plan-list" id="cloudPlans"></div>
+        <p class="hint" id="cloudPlanHint"></p>
+        <div id="trafficBox" hidden>
+          <h3 style="margin-top:14px">云端流量包</h3>
+          <div class="plan-list" id="trafficPlans"></div>
+          <p class="hint" id="trafficHint"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" id="page-machine">
+      <h1>本机</h1>
+      <p class="sub">授权、项目库、服务和防护。都是这台电脑自己的事。</p>
+
+      <div class="card" id="licCard">
+        <h3>储存端授权</h3>
+        <p class="hint">新版必须登录本站、购买使用权并激活本机。激活后由服务自动与网站对码，不必手抄。</p>
+        <div class="row">
+          <label class="lbl">状态</label>
+          <span id="licState">检查中…</span>
+        </div>
+        <div class="row">
+          <label class="lbl">今日对码</label>
+          <span id="licCode" class="mono">—</span>
+          <span class="hint" style="margin-left:8px;">网站自动算出，软件自动同步</span>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="btnLicActivate">激活本机</button>
+          <button class="btn" id="btnLicStore">打开网站购买/查看</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>项目库目录与服务</h3>
+        <p class="hint">选一个数据盘上的目录存放全部项目文件，然后把服务装成开机自启。</p>
+        <div class="row">
+          <label class="lbl">项目库目录</label>
+          <input type="text" id="root" class="mid mono" placeholder="D:\项目库" spellcheck="false" />
+          <button class="btn" id="btnPickRoot">浏览…</button>
+          <button class="btn" id="btnSaveRoot">保存</button>
+          <button class="btn sm" id="btnOpenRoot">打开目录</button>
+        </div>
+        <div class="row">
+          <label class="lbl">服务状态</label>
+          <span id="svcState2">—</span>
+          <button class="btn primary" id="btnInstall">安装并启动服务</button>
+          <button class="btn" id="btnRestart">重启服务</button>
+          <button class="btn danger" id="btnUninstall">卸载服务</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>对外连通</h3>
+        <p class="hint">成员连的是本机虚拟网地址的 7820 端口，不是 127.0.0.1。服务先于 ZeroTier 启动时只会听本机，用户端会超时。可自检并一键修复（补防火墙、改专用、重启服务）。</p>
+        <div class="row">
+          <button class="btn primary" id="btnConnectDoctor">立即自检</button>
+          <button class="btn" id="btnFixConnect">一键修复</button>
+        </div>
+        <p class="hint" id="connectFixHint" hidden></p>
+        <div id="connectDoctor" class="place-doctor" hidden></div>
+      </div>
+
+      <div class="card">
+        <h3>窗口</h3>
+        <p class="hint">点右上角关闭时，可缩到右下角托盘（任务栏不占位）或退出设置界面。服务照常跑。左边最小化仍进任务栏。这里的开机自启只打开设置窗口，和上面「安装服务」不是一回事。关窗口选托盘不影响登录时弹出本窗口。</p>
+        <div class="row">
+          <label class="lbl">关闭窗口</label>
+          <label><input type="radio" name="closeAction" value="ask" /> 每次询问</label>
+          <label style="margin-left:12px"><input type="radio" name="closeAction" value="tray" /> 缩到托盘</label>
+          <label style="margin-left:12px"><input type="radio" name="closeAction" value="quit" /> 退出</label>
+        </div>
+        <div class="row">
+          <label class="lbl">开机自启</label>
+          <label><input type="checkbox" id="winAutoStart" /> 登录 Windows 时打开设置窗口</label>
+        </div>
+        <p class="hint" id="winAutoHint" hidden></p>
+      </div>
+
+      <div class="card">
+        <h3>防护</h3>
+        <p class="hint">
+          系统目录加固后，版本库和回收站只有 SYSTEM 能写。看审计请用「记录」页或导出，不要给登录用户开整个 _系统。
+        </p>
+        <div class="row">
+          <label class="lbl">系统目录</label>
+          <span id="guardACL">—</span>
+          <button class="btn primary" id="btnLockdown">立即加固</button>
+        </div>
+        <div class="row">
+          <label class="lbl">受控文件夹</label>
+          <span id="guardCFA">—</span>
+          <button class="btn" id="btnCFAOn">启用</button>
+          <button class="btn" id="btnCFAOff">关闭</button>
+        </div>
+        <div class="row">
+          <label class="lbl">上传扫描</label>
+          <span id="guardScan">—</span>
+          <button class="btn" id="btnScanToggle">切换</button>
+        </div>
+        <div class="row">
+          <label class="lbl">自动更新</label>
+          <span id="autoUpdateState">—</span>
+          <button class="btn" id="btnAutoUpdateToggle">切换</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>面板对接（可选）</h3>
+        <p class="hint">拉人名必须同时有面板地址和「协助端令牌」。令牌在面板后台「协助端令牌」发放。</p>
+        <div class="row">
+          <label class="lbl">面板地址</label>
+          <input type="text" id="panelBase" class="mid mono" placeholder="https://zero.kj1001.top" spellcheck="false" />
+        </div>
+        <div class="row">
+          <label class="lbl">面板令牌</label>
+          <input type="text" id="panelToken" class="mid mono" placeholder="从面板「协助端令牌」复制" spellcheck="false" />
+          <button class="btn primary" id="btnSavePanel">保存</button>
+        </div>
+        <p class="hint" id="panelTokenHint" style="margin:8px 0 0">尚未检查令牌</p>
+      </div>
+    </section>
+
+    <section class="page" id="page-ztmall">
+      <h1>网络</h1>
+      <p class="sub">加入 ZeroTier 后成员才能连上。登录后可从已购网络选择，也可在本页开通新网。</p>
+
+      <div class="card">
+        <h3>加入本机</h3>
+        <p class="hint">填入网络 ID，本机加入后会拿到内网 IP，成员在外面也能通过它连上。</p>
+        <div class="row" id="nwidPickRow" hidden>
+          <label class="lbl">我的网络</label>
+          <select id="nwidPick" class="mid">
+            <option value="">从已购/已建网络选择…</option>
+          </select>
+        </div>
+        <div class="row">
+          <label class="lbl">网络 ID</label>
+          <input type="text" id="nwid" class="mid mono" placeholder="16 位十六进制，如 1111111111000001" spellcheck="false" />
+          <button class="btn primary" id="btnJoin">加入网络</button>
+        </div>
+        <div class="row">
+          <label class="lbl">本机地址</label>
+          <span id="ztAddrs" class="mono">—</span>
+        </div>
+        <div class="row">
+          <label class="lbl">网络类别</label>
+          <span id="netCat">—</span>
+          <button class="btn sm" id="btnPrivate">设为专用网络</button>
+        </div>
+        <div class="kv" id="ztMallStatus" style="margin-top:12px"></div>
+      </div>
+
+      <div class="card">
+        <h3>局域网直连</h3>
+        <p class="hint">和储存端在同一个路由器下的电脑，验明身份后直接走局域网，速度只受网线限制（百兆/千兆/万兆），不绕 ZeroTier；离开办公室自动回到 ZeroTier。局域网内传输不加密，不放心可关闭。</p>
+        <div class="row">
+          <label class="lbl">状态</label>
+          <span id="lanDirectState" class="mono">—</span>
+          <button class="btn" id="btnLanToggle">切换</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <h3 style="margin:0">账户余额</h3>
+          <button class="btn sm" id="btnRecharge">去充值</button>
+        </div>
+        <p class="mono" id="ztBalance" style="margin:8px 0 0;font-size:18px">—</p>
+      </div>
+
+      <div class="card">
+        <h3>可购商品</h3>
+        <div id="ztProducts"></div>
+        <div class="empty" id="ztProdEmpty" hidden>暂无上架商品，或当前账号无权购买（管理员请用普通账号）。未登录请先登录。</div>
+      </div>
+
+      <div class="card">
+        <h3>我的网络</h3>
+        <table class="grid">
+          <thead><tr>
+            <th>名称</th>
+            <th style="width:28%">网络 ID</th>
+            <th style="width:18%">到期</th>
+            <th style="width:90px">状态</th>
+            <th style="width:120px">操作</th>
+          </tr></thead>
+          <tbody id="ztNetRows"></tbody>
+        </table>
+        <div class="empty" id="ztNetEmpty" hidden>还没有网络。购买「开通网络」后会出现在这里。</div>
+      </div>
+
+      <div class="card" id="joinProgCard" hidden>
+        <h3>一键加入进度</h3>
+        <ol class="join-steps" id="joinSteps"></ol>
+      </div>
+    </section>
+
+    <section class="page" id="page-shares">
+      <h1>共享与项目</h1>
+      <p class="sub">项目共享按项目/分类管理。扫描共享绑定本机已有目录，上传和改名会改到原位置；删除默认关，在权限里单独开。可用上移/下移调整用户端左侧顺序，不必在名称前加数字。</p>
+
+      <div class="tabs" id="shareTabs">
+        <button type="button" class="on" data-stab="shares">共享 <span class="tab-n" id="shareTabN"></span></button>
+        <button type="button" data-stab="projects">项目 <span class="tab-n" id="projTabN"></span></button>
+      </div>
+
+      <div id="stab-shares">
+      <div class="card">
+        <h3>新建共享</h3>
+        <p class="hint">建好后在下表改名或改分类。</p>
+        <div class="row">
+          <label class="lbl">共享类型</label>
+          <label><input type="radio" name="shKind" value="project" checked /> 项目共享</label>
+          <label style="margin-left:16px"><input type="radio" name="shKind" value="scan" /> 扫描共享</label>
+        </div>
+        <div class="row">
+          <label class="lbl">共享名称</label>
+          <input type="text" id="shName" class="mid" placeholder="A公司 或 智谷扫描文件" />
+          <span id="projShareOpts">
+            <label class="lbl" style="min-width:auto">保留版本数</label>
+            <input type="number" id="shKeep" value="8" min="2" max="8" style="width:70px" />
+          </span>
+        </div>
+        <div class="row" id="scanPathRow" hidden>
+          <label class="lbl">绑定目录</label>
+          <input type="text" id="scanPath" class="mid mono" placeholder="I:\硬盘1\智谷扫描文件" spellcheck="false" />
+          <button class="btn" id="btnPickScan">浏览…</button>
+        </div>
+        <div class="row" id="catRow" style="align-items:flex-start">
+          <label class="lbl">项目分类</label>
+          <div style="flex:1">
+            <div class="chips" id="catChips"></div>
+            <div class="row" style="margin-top:8px">
+              <input type="text" id="catNew" placeholder="自定义分类名" style="width:160px" />
+              <button class="btn sm" id="btnAddCat">添加分类</button>
+            </div>
+          </div>
+        </div>
+        <div class="row" id="typeRow" style="align-items:flex-start">
+          <label class="lbl">业务类型</label>
+          <div style="flex:1">
+            <div class="chips" id="typeChips"></div>
+            <div class="row" style="margin-top:8px">
+              <input type="text" id="typeNew" placeholder="自定义类型名" style="width:160px" />
+              <button class="btn sm" id="btnAddType">添加类型</button>
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="btnCreateShare">新建共享</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>共享</h3>
+        <p class="hint">点共享所在行可切到「项目」并只看这个共享的项目。</p>
+        <table class="grid">
+          <thead><tr>
+            <th style="width:16%">共享</th>
+            <th style="width:64px">类型</th>
+            <th>业务类型 / 项目分类</th>
+            <th style="width:72px">保留版本</th>
+            <th style="width:72px">新建项目</th>
+            <th style="width:64px">项目数</th>
+            <th style="width:240px">操作</th>
+          </tr></thead>
+          <tbody id="shareRows"></tbody>
+        </table>
+        <div class="empty" id="shareEmpty" hidden>还没有共享，用上面的表单建一个。</div>
+      </div>
+      </div>
+
+      <div id="stab-projects" hidden>
+      <div class="card" id="projListCard">
+        <h3>项目</h3>
+        <div class="proj-filters" id="projFilters">
+          <div class="chip-list" id="projShareBtns"></div>
+          <select id="projTypeSel" style="min-width:140px"></select>
+          <input type="text" id="projQ" placeholder="搜索项目名称" style="width:160px" />
+        </div>
+        <table class="grid">
+          <thead><tr>
+            <th>项目名称</th>
+            <th style="width:14%">业务类型</th>
+            <th style="width:12%">创建人</th>
+            <th style="width:12%">创建日期</th>
+            <th style="width:14%">进度</th>
+            <th style="width:10%" id="projCloudTh" hidden title="右键项目可开启或关闭">云端保留</th>
+            <th style="width:190px">操作</th>
+          </tr></thead>
+          <tbody id="projRows"></tbody>
+        </table>
+        <div class="empty" id="projEmpty" hidden>还没有项目。成员在用户端选好共享后即可新建。</div>
+      </div>
+      <div class="card" id="projTaskCard" hidden>
+        <div class="page-head row" style="align-items:center">
+          <button class="btn sm" id="btnBackProjList">返回项目列表</button>
+          <h3 id="projTaskTitle" style="margin:0">项目进度</h3>
+          <span class="spacer" style="flex:1"></span>
+          <button class="btn sm primary" id="btnProjTaskEdit">编辑任务</button>
+        </div>
+        <p class="hint" id="projTaskHint"></p>
+        <div id="projTaskBody"></div>
+      </div>
+      </div>
+    </section>
+
+    <section class="page" id="page-perms">
+      <h1>权限</h1>
+      <p class="sub">点「设权限」勾选各共享的下载/上传/删除。项目共享勾上删除后，用户端可删文件，也可右键删除整个项目（进回收站）。扫描共享：上传=传文件/建夹/改名；删除默认不勾，勾上后只能删文件和空文件夹。</p>
+      <div class="banner" id="roleBanner" hidden></div>
+      <div class="banner warn" id="legacyAdminBanner" hidden></div>
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn" id="btnReloadDev">刷新</button>
+          <button class="btn" id="btnRefreshNames">从面板拉人名</button>
+          <span class="hint" style="margin:0" id="nameNote"></span>
+        </div>
+        <table class="grid">
+          <thead><tr>
+            <th style="width:22%">设备</th>
+            <th style="width:88px">状态</th>
+            <th>各共享权限</th>
+            <th style="width:220px">操作</th>
+          </tr></thead>
+          <tbody id="devRows"></tbody>
+        </table>
+        <div class="empty" id="devEmpty" hidden>还没有设备连接过。让成员打开用户端并点「连接储存端」。</div>
+      </div>
+    </section>
+
+    <section class="page" id="page-drive">
+      <h1>网盘</h1>
+      <p class="sub">按本站账号隔离，默认每用户 10 GB（不含版本库与回收站），可在本页修改。Word/Excel/PPT 谁先打开谁可写，15 分钟无心跳自动解锁。关闭后用户端不再显示网盘，已有文件保留。</p>
+      <div class="banner warn" id="driveNeedLic" hidden>请先在「本机」激活储存端使用权，网盘才能使用。</div>
+      <div class="banner err" id="driveErr" hidden></div>
+      <div class="card">
+        <div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;align-items:center">
+          <label class="chk"><input type="checkbox" id="driveEnabled" checked /> 启用个人网盘</label>
+          <span class="hint" style="margin:0" id="driveEnabledHint">关闭后用户端不再显示「我的网盘」，已有文件保留。</span>
+        </div>
+        <div class="row" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;align-items:center">
+          <button class="btn" id="btnReloadDrive">刷新</button>
+          <label class="hint" style="margin:0">默认配额</label>
+          <input id="driveQuotaGB" type="number" min="0.1" step="0.1" style="width:88px" />
+          <span class="hint" style="margin:0">GB</span>
+          <button class="btn sm" id="btnSaveDriveQuota">保存</button>
+          <span class="hint" style="margin:0" id="driveHint"></span>
+        </div>
+        <table class="grid">
+          <thead><tr>
+            <th style="width:16%">用户</th>
+            <th style="width:18%">当前占用</th>
+            <th style="width:20%">配额</th>
+            <th style="width:14%">版本库</th>
+            <th style="width:16%">回收站</th>
+            <th>当前锁</th>
+          </tr></thead>
+          <tbody id="driveRows"></tbody>
+        </table>
+        <div class="empty" id="driveEmpty" hidden>还没有用户使用网盘。成员登录本站并在用户端打开同步后，文件会出现在这里。</div>
+      </div>
+    </section>
+
+    <section class="page" id="page-caps">
+      <h1>上传上限</h1>
+      <p class="sub">同一目录下同名文件最多保留当前文件加 (1)～(9) 共 10 份。满额后用户再传会失败。在资源管理器删掉旁路后点刷新，用户即可再传。</p>
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn" id="btnReloadCaps">刷新</button>
+          <span class="hint" style="margin:0" id="capsHint"></span>
+        </div>
+        <table class="grid">
+          <thead><tr>
+            <th style="width:16%">共享</th>
+            <th style="width:18%">项目</th>
+            <th style="width:22%">文件夹</th>
+            <th>文件名</th>
+            <th style="width:10%">旁路</th>
+            <th style="width:14%">操作</th>
+          </tr></thead>
+          <tbody id="capRows"></tbody>
+        </table>
+        <div class="empty" id="capsEmpty" hidden>没有已达上限的文件。</div>
+      </div>
+    </section>
+
+    <section class="page" id="page-records">
+      <h1>记录</h1>
+      <p class="sub">审计按月保存在项目库「_系统/审计日志」。回收站默认 30 天；扫描共享的删除不进回收站。</p>
+      <div class="tabs" id="recTabs">
+        <button type="button" class="on" data-tab="audit">审计日志</button>
+        <button type="button" data-tab="recycle">回收站</button>
+      </div>
+
+      <div id="tab-audit">
+        <p class="hint" id="auditPath"></p>
+        <p class="hint" id="auditWriteErr" style="color:#c0392b" hidden></p>
+        <div class="card">
+          <div class="row" style="margin-bottom:10px">
+            <label class="lbl">月份</label>
+            <select id="auditMonth"></select>
+            <button class="btn" id="btnReloadAudit">刷新</button>
+            <button class="btn" id="btnExportAudit">导出本月</button>
+            <button class="btn" id="btnOpenAuditDir">打开日志目录</button>
+          </div>
+          <table>
+            <thead><tr>
+              <th style="width:150px">时间</th><th style="width:150px">谁</th>
+              <th style="width:110px">动作</th><th>对象</th>
+              <th style="width:90px">大小</th><th style="width:160px">结果</th>
+            </tr></thead>
+            <tbody id="auditRows"></tbody>
+          </table>
+          <div class="empty" id="auditEmpty" hidden>本月还没有记录。</div>
+        </div>
+      </div>
+
+      <div id="tab-recycle" hidden>
+        <p class="hint" id="recyclePath"></p>
+        <div class="card">
+          <div class="row" style="margin-bottom:10px">
+            <button class="btn" id="btnReloadRecycle">刷新</button>
+            <button class="btn" id="btnOpenRecycle">打开目录</button>
+          </div>
+          <table>
+            <thead><tr>
+              <th style="width:150px">删除时间</th>
+              <th style="width:120px">谁</th>
+              <th>名称</th>
+              <th>原位置</th>
+              <th style="width:70px">类型</th>
+              <th style="width:90px">大小</th>
+              <th style="width:160px">操作</th>
+            </tr></thead>
+            <tbody id="recycleRows"></tbody>
+          </table>
+          <div class="empty" id="recycleEmpty" hidden>回收站是空的。</div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+  </div>
+</div>
+
+<div class="dlg-mask" id="acctMask" hidden>
+  <div class="dlg" role="dialog">
+    <h3 id="acctTitle">登录</h3>
+    <p class="hint" id="acctHint">使用本站邮箱和密码。没有账号可注册，注册不必填 ZeroTier ID。</p>
+    <div id="acctLogin">
+      <div class="row"><label class="lbl">邮箱</label><input type="text" id="acctEmail" class="mid" autocomplete="username" /></div>
+      <div class="row"><label class="lbl">密码</label><input type="password" id="acctPass" class="mid" autocomplete="current-password" /></div>
+      <div class="row" id="acctRememberRow"><label class="lbl"></label><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="acctRemember" /> 记住密码</label></div>
+    </div>
+    <div id="acctReg" hidden>
+      <div class="row"><label class="lbl">类型</label>
+        <select id="regType" class="mid">
+          <option value="personal">个人用户</option>
+          <option value="company">公司用户</option>
+        </select>
+      </div>
+      <div class="row" id="regCompanyRow" hidden><label class="lbl">公司名称</label><input type="text" id="regCompany" class="mid" maxlength="80" /></div>
+      <div class="row"><label class="lbl">用户名</label><input type="text" id="regName" class="mid" /></div>
+      <div class="row"><label class="lbl">邮箱</label><input type="text" id="regEmail" class="mid" autocomplete="username" /></div>
+      <div class="row"><label class="lbl" for="regEmailCode">邮箱验证码</label><input type="text" id="regEmailCode" style="flex:1;min-width:0" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位邮箱验证码" /><button type="button" class="btn" id="regEmailSend" style="flex:none;white-space:nowrap">获取验证码</button></div>
+      <p class="hint" id="regEmailStatus" role="status" aria-live="polite">验证码 5 分钟有效，请先验证注册邮箱。</p>
+      <div class="row"><label class="lbl">密码</label><input type="password" id="regPass" class="mid" autocomplete="new-password" /></div>
+      <div class="row"><label class="lbl">确认密码</label><input type="password" id="regPass2" class="mid" autocomplete="new-password" /></div>
+      <div class="row"><label class="lbl">邀请码</label><input type="text" id="regInvite" class="mid" placeholder="可选" /></div>
+    </div>
+    <p class="hint" id="acctErr" style="color:var(--danger)" hidden></p>
+    <div class="dlg-foot">
+      <button class="btn" id="acctSwitch">没有账号？注册</button>
+      <button class="btn" id="acctCancel">取消</button>
+      <button class="btn primary" id="acctOk">登录</button>
+    </div>
+  </div>
+</div>
+<div class="dlg-mask" id="dlgMask" hidden>
+  <div class="dlg" role="dialog">
+    <h3 id="dlgTitle"></h3>
+    <p class="hint" id="dlgHint"></p>
+    <div id="dlgBody"></div>
+    <div class="dlg-foot">
+      <button class="btn" id="dlgCancel">取消</button>
+      <button class="btn primary" id="dlgOk">确定</button>
+    </div>
+  </div>
+</div>
+<div class="dlg-mask" id="closeMask" hidden>
+  <div class="dlg" role="dialog">
+    <h3>关闭窗口</h3>
+    <p class="hint">最小化会缩到右下角托盘，任务栏不再显示。退出只关设置界面，储存端服务继续跑。</p>
+    <div class="row">
+      <label><input type="checkbox" id="closeRemember" /> 以后都这样</label>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn" id="btnCloseCancel">取消</button>
+      <button class="btn" id="btnCloseTray">最小化</button>
+      <button class="btn danger" id="btnCloseQuit">退出</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

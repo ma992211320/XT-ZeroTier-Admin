@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS mesh_enroll_tokens (
+ id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ token_hash CHAR(64) NOT NULL,
+ network_id INT NOT NULL,
+ name VARCHAR(80) NOT NULL,
+ expires_at DATETIME NOT NULL,
+ used_at DATETIME DEFAULT NULL,
+ node_id CHAR(10) DEFAULT NULL,
+ created_by INT DEFAULT NULL,
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY uk_mesh_enroll_token(token_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

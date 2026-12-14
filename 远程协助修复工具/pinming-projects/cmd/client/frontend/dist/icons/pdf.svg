@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M14 8h22l12 12v32a4 4 0 0 1-4 4H14a4 4 0 0 1-4-4V12a4 4 0 0 1 4-4z" fill="#FDECEA" stroke="#E24B4B" stroke-width="2"/>
+  <path d="M36 8v10a2 2 0 0 0 2 2h10" fill="#F7C7C3" stroke="#E24B4B" stroke-width="2"/>
+  <rect x="8" y="30" width="30" height="14" rx="3" fill="#C0392B"/>
+  <text x="23" y="37" text-anchor="middle" dominant-baseline="central" font-family="Arial,sans-serif" font-size="9" font-weight="700" fill="#fff">PDF</text>
+  <rect x="36" y="46" width="24" height="14" rx="3" fill="#1A6FB5"/>
+  <text x="48" y="53" text-anchor="middle" dominant-baseline="central" font-family="Arial,sans-serif" font-size="9" font-weight="700" fill="#fff">XT</text>
+</svg>

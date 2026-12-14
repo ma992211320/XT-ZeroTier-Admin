@@ -1,0 +1,19 @@
+{
+  "kernel": "mihomo v1.19.32",
+  "source": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.32/mihomo-darwin-arm64-v1.19.32.gz",
+  "files": {
+    "Country.mmdb": "c8bc4d9a28f82db05c1bd1c8baa79caf067e812a70a34820027a81cb334f3e33",
+    "geosite.dat": "b4d3807aa45b4f5532ae236672f244a562452622483c0b489c63dd2aadaa821f",
+    "mihomo.gz": "3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652",
+    "ruleset/apple.yaml": "a47d516880dcf65f51d3b40e6a71c33253e0774bdc4a7ec0a0d0a09a4dd522a2",
+    "ruleset/applications.yaml": "33bc8f07bacf74082fcb5f361eded1f6f9d3abcedcbe37ada2eb2ab4ae031732",
+    "ruleset/cncidr.yaml": "d260e0a85238bf8b103b5cf40737af804c291dc2d75fa3505a0f82ac6ebbc5df",
+    "ruleset/direct.yaml": "364cf0d78a1029395326197eb31d82702baa61891701447984e27d6c7406137b",
+    "ruleset/google.yaml": "21a04f287800943b3fdfdef1f843173086171d9a0b5c9c33c3f73e1ec77d4c9e",
+    "ruleset/icloud.yaml": "f68eeee69a44d20a0e0f893cada4c42cef336d04e92aaa90b88d384e89009ed8",
+    "ruleset/lancidr.yaml": "a5e833af11e66049c1b1e06dbb47aa3e02df2cea7fcdebf46b59fefb6087525a",
+    "ruleset/private.yaml": "49972ad557345dd1abe94a62892f06cbc5b4cef12bf8d7ac5beca454b5de9088",
+    "ruleset/proxy.yaml": "94e90cf24eb9ce0069a62e958f2480d9c89b0929a1d0f62cd4c62c8f5d0eb32b",
+    "ruleset/telegramcidr.yaml": "328fca88c675763111c7f7585ec504e5c21ab9afb7a8ce6df33b7ac01b8a3ee0"
+  }
+}

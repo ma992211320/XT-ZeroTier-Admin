@@ -1,0 +1,37 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {JSDOM}=require(path.join(__dirname,'../../pinming-projects/tools/jsdom/node_modules/jsdom'));
+const root=path.join(__dirname,'../cmd/meshhelper-mac/web');
+const nonce='a'.repeat(64);
+const dom=new JSDOM(fs.readFileSync(path.join(root,'index.html'),'utf8'),{url:'http://127.0.0.1:12345/#'+nonce,runScripts:'outside-only'});
+const w=dom.window,requests=[],timers=new Map();let tid=0,failFast=false;
+w.setInterval=(fn,ms)=>{timers.set(++tid,{fn,ms});return tid;};w.clearInterval=id=>timers.delete(id);
+const state={version:'0.1.1',loggedIn:true,username:'tester',email:'a@example.test',zt:{online:true,node:'1234567890',networks:[]},status:{active:false},networks:[],rules:{mode:'smart',items:[]}};
+const release={current:'0.1.2',helperVersion:'0.1.1',version:'0.1.3',available:true,running:false,phase:'idle',progress:0,notes:'Update test'};
+w.fetch=async(url,options)=>{
+ requests.push({url,options});assert.equal(options.headers['X-XTMesh-Token'],nonce);
+ let body;if(url.endsWith('/version'))body={version:'0.1.2'};
+ else if(url.endsWith('/state'))body=state;
+ else if(url.endsWith('/update/check'))body=release;
+ else if(url.endsWith('/update/start'))body=failFast?{...release,error:'Download failed',phase:'checking'}:{...release,running:true,phase:'downloading',progress:20};
+ else if(url.endsWith('/update/status'))body={...release,error:'Restart failed',phase:'restarting'};
+ else throw new Error('Unexpected request '+url);
+ return {ok:true,json:async()=>body};
+};
+const flush=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));};
+(async()=>{
+ w.eval(fs.readFileSync(path.join(root,'app.js'),'utf8'));await flush();
+ const $=id=>w.document.getElementById(id);
+ assert.equal($('uiVersion').textContent,'0.1.2');assert.equal($('latestVersion').textContent,'0.1.3');
+ assert.equal($('doUpdate').hidden,false);assert.equal($('installCard').hidden,false);assert.match($('install').textContent,/0\.1\.2/);
+ $('doUpdate').click();await flush();assert.equal($('doUpdate').disabled,true);assert.equal($('checkUpdate').disabled,true);
+ assert.equal(requests.filter(r=>r.url.endsWith('/update/start')).length,1);
+ const poll=[...timers.values()].find(t=>t.ms===1000);assert.ok(poll);await poll.fn();await flush();
+ assert.equal($('doUpdate').disabled,false);assert.match($('doUpdate').textContent,/重试/);
+ failFast=true;$('doUpdate').click();await flush();assert.equal($('doUpdate').disabled,false);
+ $('checkUpdate').click();await flush();assert.equal(requests.filter(r=>r.url.endsWith('/update/check')).length,2);
+ state.version='0.1.4';await [...timers.values()].find(t=>t.ms===5000).fn();await flush();assert.equal($('installCard').hidden,true);
+ console.log('PASS: update UI versions, authenticated check/start, progress, retry, immediate failure recovery and downgrade prevention');w.close();
+})().catch(e=>{console.error(e);w.close();process.exitCode=1;});

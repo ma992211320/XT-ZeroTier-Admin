@@ -1,0 +1,7 @@
+{
+  "luci-app-kjrouter": {
+    "description": "管理 KJ 网络连接插件",
+    "read": { "ubus": { "kjrouter": ["status"] } },
+    "write": { "ubus": { "kjrouter": ["login", "configure", "sync", "logout", "update"] } }
+  }
+}

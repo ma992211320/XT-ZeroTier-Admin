@@ -1,0 +1,49 @@
+# 生产配置与私钥
+/db/config.php
+/config/*.php
+!/config/*.example.php
+/config/*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+
+# 运行数据与本地工具
+/app/cache/
+/logs/
+/downloads/
+/previews/
+/_dev/
+/vendor/
+**/.git/
+**/.cursor/
+**/.trae/
+**/__pycache__/
+**/node_modules/
+**/.Recycle_bin/
+**/agent.json
+**/server.json
+**/submit.json
+
+# 构建输出。前端嵌入资源随源码一起发布。
+**/bin/
+**/obj/
+**/build/
+**/publish/
+**/artifacts/
+**/dist/
+!**/frontend/dist/
+!**/frontend/dist/**
+**/installer/Output*/
+**/installer/redist/
+**/installer/payload/
+*.syso
+*.exe
+*.dll
+*.pdb
+*.pyc
+
+# 构建前由分片校验还原的内嵌资源
+/远程协助修复工具/pinming-remote/cmd/meshhelper-mac/assets/geosite.dat
+/远程协助修复工具/pinming-remote/cmd/meshhelper-mac/assets/mihomo.gz

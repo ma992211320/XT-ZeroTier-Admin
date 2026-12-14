@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M14 8h22l12 12v32a4 4 0 0 1-4 4H14a4 4 0 0 1-4-4V12a4 4 0 0 1 4-4z" fill="#FDEEE6" stroke="#E07A3D" stroke-width="2"/>
+  <path d="M36 8v10a2 2 0 0 0 2 2h10" fill="#F6CDB8" stroke="#E07A3D" stroke-width="2"/>
+  <rect x="16" y="26" width="24" height="14" rx="2" fill="#fff" stroke="#E07A3D" stroke-width="1.4"/>
+  <rect x="8" y="40" width="28" height="14" rx="3" fill="#C43E1C"/>
+  <text x="22" y="47" text-anchor="middle" dominant-baseline="central" font-family="Arial,sans-serif" font-size="9" font-weight="700" fill="#fff">PPT</text>
+  <rect x="36" y="46" width="24" height="14" rx="3" fill="#1A6FB5"/>
+  <text x="48" y="53" text-anchor="middle" dominant-baseline="central" font-family="Arial,sans-serif" font-size="9" font-weight="700" fill="#fff">XT</text>
+</svg>

@@ -1,0 +1,52 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XT 浏览器使用前检查</title>
+<style>body{max-width:1000px;margin:32px auto;padding:0 20px;font:16px/1.7 system-ui;color:#203047;background:#f5f7fb}section{background:white;padding:20px;border-radius:12px;margin:16px 0}button{padding:10px 20px;border:0;border-radius:8px;background:#1768c5;color:white;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}h1{font-size:24px}.muted{color:#526173}</style>
+<h1>XT 浏览器使用前检查</h1>
+<p>此页运行在你选择的浏览器中。检查会访问 Anthropic 的三个 trace 地址、ipify 的 IPv4/IPv6 探针，以及 Google / Cloudflare STUN。结果只回传本机助手，不上传检测报告。页面服务五分钟后关闭。</p>
+<p>请先完全退出并重启浏览器，在 chrome://policy、edge://policy 或 about:policies 核对 DNS / WebRTC 策略。扩展、云端组织策略和其他本地代理可能影响结果。</p>
+<button id="run">开始检查</button><p id="progress" role="status">尚未检查</p>
+<section><h2>浏览器环境</h2><pre id="environment">未验证</pre></section>
+<section><h2>各域名实际出口</h2><pre id="traces">未验证</pre></section>
+<section><h2>IPv4 / IPv6 与 WebRTC</h2><pre id="leaks">未验证</pre></section>
+<p class="muted">浏览器跨域限制、挑战页或超时都可能导致 trace 无法读取；这时结果为未知，不等同于网站不可达，也不使用其他网站的地址替代。未采集到 STUN 地址不证明没有泄漏。时区与语言仅展示差异，不用于推算封号概率。此检查不测量 DNS 递归服务器，也不代替断线抓包验收。</p>
+<script nonce="NONCE_TOKEN">
+(function(){
+  const expectedCountry = COUNTRY_JSON;
+  const domains = ['claude.ai','api.anthropic.com','platform.claude.com'];
+  const el = id => document.getElementById(id);
+  async function get(url){ const controller=new AbortController(); const timer=setTimeout(()=>controller.abort(),10000); try{ const r=await fetch(url,{cache:'no-store',credentials:'omit',redirect:'error',signal:controller.signal}); if(!r.ok)throw Error('HTTP '+r.status); const text=await r.text(); if(text.length>8192)throw Error('响应过大'); return text; }finally{clearTimeout(timer)} }
+  async function trace(domain){try{const text=await get('https://'+domain+'/cdn-cgi/trace');const v={};for(const line of text.split('\n')){const i=line.indexOf('=');if(i>0){const k=line.slice(0,i);if(['ip','loc','warp'].includes(k)){if(k in v)throw Error('trace 字段重复');v[k]=line.slice(i+1).trim();}}}if(!/^[0-9a-fA-F:.]+$/.test(v.ip||'')||!/^[A-Z]{2}$/.test(v.loc||''))throw Error('未返回有效 trace');return {domain,state:'observed',ip:v.ip,country:v.loc,warp:['off','on','plus'].includes(v.warp)?v.warp:'unknown',detail:'浏览器本次请求'};}catch(_){return {domain,state:'unknown',detail:'未取得 trace：网络、跨域限制或挑战页；出口未知'}}}
+  async function ip(family){try{const data=JSON.parse(await get('https://api'+family+'.ipify.org?format=json'));return typeof data.ip==='string'&&data.ip.length<64?data.ip:''}catch(_){return ''}}
+  function ice(){return new Promise(resolve=>{let pc,timer;const candidates=new Set();let complete=false;function finish(state){if(complete)return;complete=true;clearTimeout(timer);if(pc)pc.close();resolve({candidates:[...candidates],iceState:state});}try{pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'}],iceCandidatePoolSize:0});timer=setTimeout(()=>finish('timeout'),10000);pc.onicecandidate=e=>{if(!e.candidate){finish('complete');return;}const c=e.candidate;const parts=c.candidate.split(' ');const address=c.address||parts[4];if(address&&candidates.size<64)candidates.add(address);};pc.createDataChannel('xt-check');pc.createOffer().then(o=>pc.setLocalDescription(o)).catch(()=>finish('error'));}catch(_){finish('unavailable')}})}
+  const isIPv6 = ip => ip.includes(':');
+  const isPublic = ip => {
+    if(isIPv6(ip))return /^[0-9a-f:]+$/i.test(ip)&&!/^f[cd]|^fe[89ab]|^ff|^::/i.test(ip);
+    const p=ip.split('.').map(Number);return p.length===4&&p.every(x=>Number.isInteger(x)&&x>=0&&x<=255)&&p[0]>0&&p[0]<224&&![10,127].includes(p[0])&&!(p[0]===192&&p[1]===168)&&!(p[0]===172&&p[1]>=16&&p[1]<=31)&&!(p[0]===169&&p[1]===254)&&!(p[0]===100&&p[1]>=64&&p[1]<=127)&&!(p[0]===198&&[18,19].includes(p[1]));
+  };
+  el('run').onclick=async()=>{
+    el('run').disabled=true;el('progress').textContent='正在检查，约 10 秒…';
+    el('traces').textContent='正在检查…';el('leaks').textContent='正在检查…';
+    try{
+      const options=Intl.DateTimeFormat().resolvedOptions();
+      const report={timeZone:options.timeZone||'',languages:Array.from(navigator.languages||[]),userAgent:navigator.userAgent,webdriver:!!navigator.webdriver};
+      el('environment').textContent='时区：'+report.timeZone+'\n语言：'+report.languages.join(', ')+'\n浏览器：'+report.userAgent+'\n自动化标记：'+(report.webdriver?'有':'未发现');
+      const results=await Promise.all([Promise.all(domains.map(trace)),ip(4),ip(6),ice()]);
+      Object.assign(report,{traces:results[0],ipv4:results[1],ipv6:results[2]},results[3]);
+      const observed=report.traces.filter(t=>t.state==='observed');
+      const consistency=observed.length!==3?'未知：三个域名未全部取到 trace':new Set(observed.map(t=>t.ip+'/'+t.country)).size===1?'本次三个域名出口一致':'需注意：三个域名出口不同';
+      el('traces').textContent=report.traces.map(t=>t.domain+'：'+(t.state==='observed'?t.ip+' / '+t.country+' / WARP '+t.warp:t.detail)).join('\n')+'\n'+consistency;
+      const country=observed.length?observed[0].country:expectedCountry;
+      const zones={KR:['Asia/Seoul'],JP:['Asia/Tokyo','Japan'],SG:['Asia/Singapore','Singapore'],CN:['Asia/Shanghai','PRC','Asia/Chongqing','Asia/Harbin'],HK:['Asia/Hong_Kong','Hongkong']};
+      if(zones[country]&&!zones[country].includes(report.timeZone))el('environment').textContent+='\n环境差异：出口地区 '+country+'，浏览器时区 '+report.timeZone+'。此差异本身不能证明违规；可在 Windows 日期和时间设置中核对。';
+      const publicCandidates=report.candidates.filter(isPublic);
+      const expected=[...observed.map(t=>t.ip),report.ipv4,report.ipv6].filter(Boolean);
+      const different=publicCandidates.filter(candidate=>expected.some(p=>isIPv6(p)===isIPv6(candidate))&&!expected.includes(candidate));
+      const comparable=publicCandidates.filter(candidate=>expected.some(p=>isIPv6(p)===isIPv6(candidate)));
+      let conclusion=different.length?'发现其他公网地址：'+different.join(', '):comparable.length===publicCandidates.length&&comparable.length?'本次采集的 WebRTC 公网地址与同协议族的已测出口相符；不代替断线验收':'未确认：未采集到可完整比较的公网地址，不能判定无泄漏';
+      el('leaks').textContent='浏览器 IPv4：'+(report.ipv4||'未知 / 探针未响应')+'\n浏览器 IPv6：'+(report.ipv6||'未取到，不能据此确认 IPv6 已阻断')+'\nICE 状态：'+report.iceState+'\n候选地址：'+(report.candidates.join(', ')||'无')+'\n'+conclusion;
+      const saved=await fetch('result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(report)});
+      el('progress').textContent=saved.ok?'检查完成，结果已回传本机助手。请返回助手刷新检查。':'检查完成，本机回传失败；请保留本页结果。';
+    }catch(error){el('progress').textContent='检查失败：'+String(error)}finally{el('run').disabled=false}
+  };
+})();
+</script></html>

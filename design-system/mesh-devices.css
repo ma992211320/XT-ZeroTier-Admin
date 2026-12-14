@@ -1,0 +1,189 @@
+/* 组网助手：深色概况条 + 按账号分组的设备卡片。 */
+.md-shell { display: flex; flex-direction: column; gap: 18px; }
+.md-shell [hidden] { display: none !important; }
+.md-shell button, .md-shell select, .md-shell input { font: inherit; }
+
+/* 概况条：在浅色和深色主题下都用侧栏的深色 */
+.md-hero { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 22px 32px; padding: 22px 26px; border-radius: 16px; background: var(--admin-sidebar); color: #fff; }
+.md-hero-title { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 320px; }
+.md-hero h1 { margin: 0; font-size: 22px; font-weight: 700; color: #fff; letter-spacing: -.3px; }
+.md-hero p { margin: 0; font-size: 13px; line-height: 1.7; color: #aeb8c8; }
+.md-hero-live { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 6px; }
+.md-auto { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 20px; background: rgba(127, 212, 155, .14); color: #7fd49b; font-size: 12px; white-space: nowrap; }
+.md-auto i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.md-live-state { font-size: 12px; color: #aeb8c8; }
+.md-hero-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid #2d3d5c; border-radius: 7px; background: transparent; color: #dbe3ef; font-size: 12px !important; cursor: pointer; }
+.md-hero-btn:hover { background: var(--admin-sidebar-hover); }
+.md-hero-btn:disabled { opacity: .6; cursor: default; }
+.md-hero-btn:focus-visible { outline: 2px solid #93b0f6; outline-offset: 2px; }
+.md-stats { display: flex; flex-wrap: wrap; gap: 14px 34px; }
+.md-stat { display: flex; flex-direction: column; gap: 4px; }
+.md-stat span { font-size: 12px; color: #aeb8c8; white-space: nowrap; }
+.md-stat b { font-size: 26px; font-weight: 650; line-height: 1.2; color: #fff; font-variant-numeric: tabular-nums; }
+.md-exits { display: flex; flex-wrap: wrap; gap: 10px; }
+.md-exit { display: flex; flex-direction: column; gap: 3px; min-width: 200px; padding: 11px 14px; border-radius: 12px; background: var(--admin-sidebar-hover); }
+.md-exit-label { font-size: 11px; color: #aeb8c8; overflow-wrap: anywhere; }
+.md-exit b { font-size: 14px; color: #fff; }
+.md-exit-state { font-size: 11px; color: #f2c06b; }
+.md-exit-state.is-ready { color: #7fd49b; }
+
+/* 筛选条 */
+.md-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 12px; }
+.md-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.md-filter { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border: 1px solid var(--admin-border); border-radius: 999px; background: var(--admin-card); color: var(--admin-text-muted); font-size: 12px !important; cursor: pointer; white-space: nowrap; }
+.md-filter:hover { color: var(--admin-text); }
+.md-filter[aria-pressed="true"] { border-color: var(--admin-primary-soft); background: var(--admin-primary-soft); color: var(--admin-primary); font-weight: 600; }
+.md-filter span { font-size: 11px; opacity: .85; font-variant-numeric: tabular-nums; }
+.md-find { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.md-count { font-size: 12px; color: var(--admin-text-muted); white-space: nowrap; }
+.md-search { display: flex; align-items: center; gap: 8px; width: 240px; height: 34px; padding: 0 10px; border: 1px solid var(--ad-input-border); border-radius: 8px; color: var(--admin-text-muted); background: var(--admin-card); box-sizing: border-box; }
+.md-search:focus-within { border-color: var(--admin-primary); box-shadow: 0 0 0 3px var(--admin-primary-soft); }
+.md-search input { width: 100%; min-width: 0; border: 0; outline: none; padding: 0; font-size: 12px; color: var(--admin-text); background: transparent; }
+.md-os-filter { height: 34px; padding: 0 9px; border: 1px solid var(--ad-input-border); border-radius: 8px; background: var(--admin-card); color: var(--admin-text); font-size: 12px !important; }
+.md-filter:focus-visible, .md-os-filter:focus-visible, .md-net select:focus-visible { outline: 2px solid var(--admin-primary); outline-offset: 2px; }
+
+/* 同一账号的电脑、服务器和路由器放在一起，状态刷新不改变归属。 */
+.md-account-groups { display: grid; gap: 18px; }
+.md-owner { min-width: 0; padding: 16px; border: 1px solid var(--admin-border); border-radius: 14px; background: var(--ad-mute-soft); }
+.md-owner-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-bottom: 14px; }
+.md-owner-identity { min-width: 0; }
+.md-owner-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; font-weight: 650; color: var(--admin-text); overflow-wrap: anywhere; }
+.md-owner-head h2 a { color: inherit; text-decoration: none; overflow-wrap: anywhere; min-width: 0; }
+.md-owner-head h2 a:hover { color: var(--admin-primary); text-decoration: underline; }
+.md-owner-head h2 i { color: var(--admin-primary); }
+.md-owner-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; color: var(--admin-text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.md-owner-counts { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--admin-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.md-owner-counts b { color: var(--admin-success); }
+.md-owner-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
+
+/* 设备卡片 */
+.md-device { min-width: 0; border: 1px solid var(--admin-border); border-radius: 12px; background: var(--admin-card); overflow: hidden; }
+.md-device-head { display: flex; align-items: flex-start; gap: 10px; padding: 13px 14px 10px; }
+.md-identity { flex: 1; min-width: 0; }
+.md-os-icon { display: flex; justify-content: center; align-items: center; width: 34px; height: 34px; flex: none; border-radius: 9px; color: var(--admin-primary); background: var(--admin-primary-soft); font-size: 16px; }
+.md-os-icon.linux { color: var(--ad-violet); background: var(--ad-violet-soft); }
+.md-os-icon.router { color: var(--admin-success); background: var(--admin-success-soft); }
+.md-device-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.md-name { font-size: 14px; font-weight: 650; margin: 0; overflow-wrap: anywhere; color: var(--admin-text); }
+.md-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin-top: 3px; color: var(--admin-text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.md-mono { font-family: var(--ad-mono, Consolas, monospace); font-size: 11px; }
+.md-presence { display: inline-flex; align-items: center; flex: none; gap: 5px; font-size: 11px; padding: 3px 8px; border-radius: 999px; background: var(--ad-mute-soft); color: var(--admin-text-muted); }
+.md-presence.is-online { color: var(--admin-success); background: var(--admin-success-soft); }
+.md-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--admin-text-muted); flex: none; }
+.md-dot.on { background: var(--admin-success); }
+
+.md-status-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 0 14px 10px; }
+.md-conn { min-width: 0; flex: 1; }
+.md-route-label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+.md-route-label i { font-size: 14px; color: var(--admin-primary); }
+.md-route-label.is-direct { color: var(--admin-text-muted); }
+.md-route-mode { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--admin-primary-soft); color: var(--admin-primary); font-size: 11px; font-weight: 600; }
+.md-sub { display: block; font-size: 11px; line-height: 1.6; color: var(--admin-text-muted); margin-top: 3px; overflow-wrap: anywhere; }
+.md-sub.is-bad { color: var(--admin-danger); }
+.md-lat { flex: none; max-width: 52%; }
+.md-latency { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
+.md-latency > .md-sub { margin: 0; }
+.md-latency-item { display: flex; align-items: baseline; justify-content: flex-end; gap: 8px; }
+.md-target-name { min-width: 0; color: var(--admin-text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.md-latency-value { flex: none; font-family: var(--ad-mono, Consolas, monospace); font-size: 17px; font-weight: 650; color: var(--admin-text); white-space: nowrap; }
+.md-latency-value small { font-size: 11px; font-weight: 400; color: var(--admin-text-muted); }
+.md-latency-item > .md-sub { margin: 0; }
+
+.md-nets { display: flex; flex-direction: column; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--ad-line-soft); }
+.md-network-name { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; margin-bottom: 6px; overflow-wrap: anywhere; }
+.md-network-name i { color: var(--admin-text-muted); }
+.md-net-state { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--admin-warning); }
+.md-net-state.is-ok { color: var(--admin-success); }
+.md-net-state.is-bad { color: var(--admin-danger); }
+.md-network-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px; }
+.md-net select { display: block; width: 100%; min-width: 0; height: 32px; padding: 0 7px; border: 1px solid var(--ad-input-border); border-radius: 7px; background: var(--admin-card); color: var(--admin-text); font-size: 12px; text-overflow: ellipsis; }
+
+/* 卡片里的账号流量（精简） */
+.md-account { padding: 10px 14px; border-top: 1px solid var(--ad-line-soft); }
+.md-account-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.md-account-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+.md-account-title > i { color: var(--admin-text-muted); }
+.md-account-title > b { font-size: 12px; font-weight: 600; }
+.md-account-link { flex: none; font-size: 11px; color: var(--admin-primary); text-decoration: none; }
+.md-account-link:hover { text-decoration: underline; }
+.md-account-metrics { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.2fr) minmax(0, 1.2fr); gap: 8px; }
+.md-account-metrics > div { min-width: 0; }
+.md-account-label { display: block; color: var(--admin-text-muted); font-size: 10px; margin-bottom: 2px; }
+.md-account-metrics b { font-family: var(--ad-mono, Consolas, monospace); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.md-account-remaining b { font-size: 14px; color: var(--admin-primary); }
+.md-account-progress { margin-top: 8px; height: 4px; border-radius: 4px; background: var(--admin-border); overflow: hidden; }
+.md-account-progress span { display: block; height: 100%; border-radius: inherit; background: var(--admin-primary); }
+.md-account[data-state="exhausted"] .md-account-remaining b, .md-account[data-state="expired"] .md-account-expiry b { color: var(--admin-danger); }
+.md-account[data-state="exhausted"] .md-account-progress span { background: var(--admin-danger); }
+.md-account-notes { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 10px; margin-top: 6px; color: var(--admin-text-muted); font-size: 10px; line-height: 1.6; }
+
+.md-device-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--ad-line-soft); background: var(--ad-head-bg); }
+.md-seen { color: var(--admin-text-muted); font-size: 11px; white-space: nowrap; }
+.md-seen i { margin-right: 4px; }
+.md-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.md-acts .btn { font-size: 11px; height: 27px; padding: 3px 8px; gap: 4px; }
+
+.md-empty { padding: 48px 20px; border: 1px dashed var(--ad-input-border); border-radius: 14px; text-align: center; background: var(--admin-card); }
+.md-empty > i { display: block; margin-bottom: 12px; font-size: 30px; color: var(--admin-text-muted); }
+.md-empty h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.md-empty p { margin: 0; color: var(--admin-text-muted); font-size: 12px; line-height: 1.8; }
+.md-empty button { margin-top: 14px; }
+.md-help { display: flex; align-items: flex-start; gap: 8px; color: var(--admin-text-muted); font-size: 11px; line-height: 1.8; }
+.md-help > i { margin-top: 2px; color: var(--admin-primary); }
+.md-help p { margin: 0; }
+.md-releases { display: flex; flex-wrap: wrap; gap: 14px; justify-content: space-between; font-size: 11px; color: var(--admin-text-muted); }
+.md-releases span { display: inline-flex; align-items: center; gap: 6px; }
+
+.md-dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); border: 1px solid var(--admin-border); border-radius: 16px; padding: 0; background: var(--admin-card); color: var(--admin-text); }
+.md-dialog::backdrop { background: rgba(15, 23, 42, .5); }
+.md-dialog form { display: flex; flex-direction: column; gap: 16px; padding: 24px; }
+.md-dialog h3 { margin: 0; font-size: 17px; }
+.md-out { margin: 0; max-height: 60vh; overflow: auto; padding: 14px; border: 1px solid var(--admin-border); border-radius: 10px; background: var(--ad-head-bg); color: var(--admin-text); font-size: 12px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.md-state { font-size: 13px; }
+.md-state.is-ok { color: var(--admin-success); }
+.md-state.is-bad { color: var(--admin-danger); }
+
+@media (max-width: 1280px) {
+  .md-owner-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 820px) {
+  .md-owner-cards { grid-template-columns: minmax(0, 1fr); }
+  .md-search { flex: 1; width: auto; }
+  .md-find { width: 100%; }
+}
+@media (max-width: 640px) {
+  .md-hero { padding: 18px; }
+  .md-stats { gap: 12px 24px; }
+  .md-stat b { font-size: 22px; }
+  .md-exit { min-width: 0; flex: 1 1 100%; }
+  .md-filters { width: 100%; }
+  .md-filter { flex: 1; justify-content: center; padding: 0 6px; }
+  .md-status-row { flex-direction: column; }
+  .md-lat { max-width: none; }
+  .md-latency { align-items: flex-start; text-align: left; }
+  .md-acts .btn i { display: none; }
+}
+/* 每台设备一个出口：生效线路和备用线路 */
+.md-lines { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+.md-lines .md-net-state { margin-left: 0; }
+.md-lines .md-sub { margin-top: 0; }
+
+/* 删除 / 卸载：在线只给卸载，离线只给删除（在线状态实时刷新，按钮跟着变） */
+.md-device[data-online="1"] [data-del], .md-device[data-online="0"] [data-cmd="uninstall"] { display: none; }
+.md-acts .md-danger { color: var(--admin-danger, #a8200f); border-color: #f1c4bd; }
+.md-acts .md-danger:hover { background: var(--admin-danger-soft, #fce8e6); color: var(--admin-danger, #a8200f); }
+.md-del-opt { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; margin: 0; }
+.md-del-opt input { margin-top: 3px; }
+
+/* 2026-10-31: scan status first, expand configuration only when needed. */
+.md-shell{gap:24px}.md-shell .md-hero{padding:22px 26px;gap:18px 28px}.md-shell .md-hero-title{flex-basis:400px}.md-shell .md-hero-title>p{max-width:660px;font-size:13px}.md-shell .md-stats{gap:18px 30px}.md-shell .md-stat b{font-size:28px}
+.md-exit-overview{flex:1 1 100%;border-top:1px solid #ffffff20;padding-top:12px}.md-exit-overview>summary{cursor:pointer;font-size:12px;color:#dbe3ef;width:fit-content}.md-exit-overview .md-exits{margin-top:14px}.md-exit-overview .md-exit{min-width:180px;flex:1 1 190px;max-width:300px}
+.md-shell .md-toolbar{padding:4px 0;gap:14px}.md-shell .md-filter{height:36px;padding:0 14px}.md-shell .md-search{width:280px;height:38px}.md-shell .md-os-filter{height:38px}
+.md-shell .md-owner{padding:0;border:0;border-radius:0;background:transparent}.md-shell .md-owner-head{padding:0 2px 12px;margin-bottom:0;border-bottom:1px solid var(--admin-border)}.md-shell .md-owner-meta{font-size:11px}.md-shell .md-owner-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;padding-top:16px}.md-shell .md-account-groups{gap:30px}
+.md-shell .md-device{border-radius:12px}.md-shell .md-device-head{padding:18px 20px 12px;gap:12px}.md-shell .md-name{font-size:16px;line-height:1.5}.md-shell .md-meta{font-size:12px;margin-top:5px}.md-shell .md-presence{font-size:12px;padding:4px 10px}.md-shell .md-status-row{padding:0 20px 14px}.md-shell .md-route-label{font-size:15px}.md-shell .md-conn>.md-sub{font-size:12px}
+.md-card-summary{padding:0 20px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;color:var(--admin-text-muted)}.md-network-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.md-card-summary .md-seen{white-space:nowrap;flex:none}
+.md-device-settings{border-top:1px solid var(--admin-border)}.md-device-settings>summary{padding:12px 20px;display:flex;justify-content:space-between;align-items:center;gap:12px;cursor:pointer;list-style:none;color:var(--admin-primary);font-size:12px;font-weight:550;background:var(--ad-head-bg)}.md-device-settings>summary::-webkit-details-marker{display:none}.md-device-settings>summary:focus-visible{outline:2px solid var(--admin-primary);outline-offset:-3px}.md-expand-hint{display:flex;align-items:center;gap:7px;font-weight:400;color:var(--admin-text-muted)}.md-expand-hint:after{content:'⌄';font-size:16px}.md-device-settings[open] .md-expand-hint{font-size:0}.md-device-settings[open] .md-expand-hint:after{content:'收起 ⌃';font-size:12px}
+.md-shell .md-device-settings .md-lat{max-width:none;padding:16px 20px}.md-device-settings .md-lat:before{content:'出口实测延迟';display:block;font-size:12px;font-weight:600;color:var(--admin-text);margin-bottom:10px}.md-device-settings .md-latency{align-items:stretch;text-align:left;gap:8px}.md-device-settings .md-latency-item{justify-content:space-between}.md-device-settings .md-latency-value{font-size:16px}.md-shell .md-device-settings .md-nets,.md-shell .md-device-settings .md-account{padding:16px 20px}.md-device-settings .md-sub{font-size:12px}.md-device-settings .md-network-fields{gap:10px}.md-device-settings select[data-choose],.md-device-settings select[data-mode]{width:100%;min-width:0;height:38px;padding:0 10px;border:1px solid var(--ad-input-border);border-radius:8px;background:var(--admin-card);color:var(--admin-text);font-size:13px}.md-shell .md-device-foot{padding:14px 20px;justify-content:flex-end}.md-device-foot .md-acts{gap:8px}.md-device-settings .md-danger{opacity:.8}.md-shell .md-help{font-size:12px}
+@media(min-width:1800px){.md-shell .md-owner-cards{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:850px){.md-shell .md-owner-cards{grid-template-columns:1fr}.md-shell .md-toolbar{align-items:stretch}.md-shell .md-find{flex:1 1 100%}.md-shell .md-search{flex:1;min-width:170px}.md-shell .md-hero{padding:20px}.md-shell .md-stats{width:100%;justify-content:space-between;gap:12px}.md-shell .md-stat b{font-size:24px}}
+@media(prefers-reduced-motion:no-preference){.md-device-settings>summary:hover{filter:brightness(.97)}}

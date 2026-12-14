@@ -1,0 +1,20 @@
+{
+  "version": "CS1.0.2",
+  "file": "测试版-XT远程打印收费版-CS1.0.2.zip",
+  "sha256": "989aba13fc7a3ee9405cc8eaf5d639476a08406414be8fc00cf682df152a08d9",
+  "bytes": 15570516,
+  "architecture": "windows-amd64",
+  "change": "Allow Windows sharing on paid printers; keep last 3 paid XPS samples for diagnosis",
+  "checks": [
+    "Driver preparation workflow tests: ready/staged/missing component/restart/payload failure/final driver verification",
+    "Paid printing HTTP handler and XPS counting regression tests",
+    "Frontend IDs/backend binding checks and JavaScript syntax",
+    "Windows x64 cross compilation",
+    "Free edition compilation tests",
+    "ZIP CRC, Windows PE, automatic setup strings, renderer SHA256 and current instructions"
+  ],
+  "limitations": [
+    "Actual Windows optional-component installation not executed in this Linux environment"
+  ],
+  "release": "beta"
+}
