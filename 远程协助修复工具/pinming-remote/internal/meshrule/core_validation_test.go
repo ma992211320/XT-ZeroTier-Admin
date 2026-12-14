@@ -7,6 +7,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -215,9 +216,17 @@ func TestBundledCoreResolvesOnlyDomesticListsDomestically(t *testing.T) {
 		t.Skip("bundled core not configured")
 	}
 	exitMarker, domesticMarker := markerDNS(t, [4]byte{10, 53, 0, 1}), markerDNS(t, [4]byte{10, 53, 0, 2})
+	internalMarker := markerDNS(t, [4]byte{192, 168, 110, 125})
 	cases := map[string]map[string]string{
-		ModeSmart: {"www.taobao.com": "10.53.0.2", "img.alicdn.com": "10.53.0.2", "www.bilibili.com": "10.53.0.1", "claude.ai": "10.53.0.1", "a1b2.dp.proxypurity.com": "10.53.0.1", "unlisted.example": "10.53.0.1"},
-		ModeList:  {"www.baidu.com": "10.53.0.2", "www.bilibili.com": "10.53.0.1", "a1b2.dp.proxypurity.com": "10.53.0.1"},
+		ModeSmart: {
+			"www.taobao.com": "10.53.0.2", "img.alicdn.com": "10.53.0.2", "www.bilibili.com": "10.53.0.1",
+			"claude.ai": "10.53.0.1", "a1b2.dp.proxypurity.com": "10.53.0.1", "unlisted.example": "10.53.0.1",
+			"openapi.qcc.com": "10.53.0.2", "api.qichacha.com": "10.53.0.2",
+			"www.juhe.cn": "10.53.0.2", "apis.juhe.cn": "10.53.0.2", "v.juhe.cn": "10.53.0.2",
+			"test.v.qcc.com": "10.53.0.1",
+		},
+		ModeList:      {"www.baidu.com": "10.53.0.2", "www.bilibili.com": "10.53.0.1", "a1b2.dp.proxypurity.com": "10.53.0.1"},
+		ModeGlobalDNS: {"www.baidu.com": "10.53.0.1", "camera.devices.corp": "192.168.110.125", "camera.offline.corp": "SERVFAIL"},
 	}
 	for mode, want := range cases {
 		listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -226,7 +235,17 @@ func TestBundledCoreResolvesOnlyDomesticListsDomestically(t *testing.T) {
 		}
 		controller := listener.Addr().String()
 		listener.Close()
-		raw, err := Config(Options{Settings: Settings{Mode: mode, Items: []string{"bilibili.com"}}, WindowsDNS: true, FakeIPRange: "198.19.32.1/20", ExitIface: "ZeroTier", Controller: controller, Secret: "dns-policy-test-only", RuleBase: "https://rules.example.test"})
+		options := Options{Settings: Settings{Mode: mode, Items: []string{"bilibili.com"}}, WindowsDNS: true, FakeIPRange: "198.19.32.1/20", ExitIface: "ZeroTier", Controller: controller, Secret: "dns-policy-test-only", RuleBase: "https://rules.example.test"}
+		if mode == ModeSmart {
+			options.Items = append(options.Items, "v.qcc.com")
+		}
+		if mode == ModeGlobalDNS {
+			options.ZeroTierDNS = []ZeroTierDNS{
+				{Domain: "devices.corp", Interface: "Site ZeroTier", Servers: []netip.Addr{netip.MustParseAddr("192.168.110.53")}},
+				{Domain: "offline.corp"},
+			}
+		}
+		raw, err := Config(options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,7 +253,9 @@ func TestBundledCoreResolvesOnlyDomesticListsDomestically(t *testing.T) {
 		json.Unmarshal(raw, &cfg)
 		cfg["tun"].(map[string]any)["enable"] = false
 		cfg["geo-auto-update"] = false
-		delete(cfg["proxies"].([]any)[0].(map[string]any), "interface-name")
+		for _, proxy := range cfg["proxies"].([]any) {
+			delete(proxy.(map[string]any), "interface-name")
+		}
 		marker := func(servers []any) []string {
 			if servers[0].(string) == domesticDNS[0] {
 				return []string{domesticMarker}
@@ -244,7 +265,14 @@ func TestBundledCoreResolvesOnlyDomesticListsDomestically(t *testing.T) {
 		dns := cfg["dns"].(map[string]any)
 		dns["nameserver"] = marker(dns["nameserver"].([]any))
 		for key, servers := range dns["nameserver-policy"].(map[string]any) {
-			dns["nameserver-policy"].(map[string]any)[key] = marker(servers.([]any))
+			switch key {
+			case "+.devices.corp":
+				dns["nameserver-policy"].(map[string]any)[key] = []string{internalMarker + "#zt-dns-0"}
+			case "+.offline.corp":
+				// Verify the actual bundled core's failure response without fallback.
+			default:
+				dns["nameserver-policy"].(map[string]any)[key] = marker(servers.([]any))
+			}
 		}
 		raw, _ = json.Marshal(cfg)
 		dir := installedCoreHome(t)
@@ -267,9 +295,16 @@ func TestBundledCoreResolvesOnlyDomesticListsDomestically(t *testing.T) {
 				req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+controller+"/dns/query?name="+name+"&type=A", nil)
 				req.Header.Set("Authorization", "Bearer dns-policy-test-only")
 				if resp, e := client.Do(req); e == nil {
-					var answer struct{ Answer []struct{ Data string } }
-					if json.NewDecoder(resp.Body).Decode(&answer) == nil && len(answer.Answer) == 1 {
-						got = answer.Answer[0].Data
+					var answer struct {
+						Status int
+						Answer []struct{ Data string }
+					}
+					if json.NewDecoder(resp.Body).Decode(&answer) == nil {
+						if len(answer.Answer) == 1 {
+							got = answer.Answer[0].Data
+						} else if answer.Status == int(dnsmessage.RCodeServerFailure) {
+							got = "SERVFAIL"
+						}
 					}
 					resp.Body.Close()
 					if got != "" && got != expected {

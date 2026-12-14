@@ -82,9 +82,9 @@ Ultra 的数量按「Pro × 6」计算（10→60 人，3→18 天，50→300 GB�
 
 ## 实现位置
 
-- 平台：`app/services/MembershipService.php`、`app/controllers/MembershipController.php`、迁移 `db/migrations/20261027_membership.sql`；网络锁接入 `LockLeaseService`（memberView / memberUnbind / refreshMembership，接口 `/api/desktop/lock/unbind`）；出口接入 `NetworkExitService`（allowance 加会员额度、blockReason 查同时在线名额、configFor 登记在线）；下载门槛 `BoxAppService` 的 access `pro` / `ultra`；收费打印共享端 `PrintBillingService` 校验 Ultra。
+- 平台：`app/modules/membership/services/MembershipService.php`、`app/modules/membership/controllers/MembershipController.php`、迁移 `db/migrations/20261027_membership.sql`；网络锁接入 `LockLeaseService`（memberView / memberUnbind / refreshMembership，接口 `/api/desktop/lock/unbind`）；出口接入 `NetworkExitService`（allowance 加会员额度、blockReason 查同时在线名额、configFor 登记在线）；下载门槛 `BoxAppService` 的 access `pro` / `ultra`；收费打印共享端 `PrintBillingService` 校验 Ultra。
 - 页面：前台 `/membership`（`?app=&need=` 弹窗）、用户中心 `/user/membership`、后台 `/admin/membership`。
-- 测试：`tests/membership_service_test.php`。
+- 测试：`tests/membership/membership_service_test.php`。
 
 ## 7. 开发顺序
 
@@ -100,7 +100,7 @@ Ultra 的数量按「Pro × 6」计算（10→60 人，3→18 天，50→300 GB�
 受限安装包（XT网络锁助手、XT组网助手、XT项目管理 储存端、XT远程打印收费版服务端，含测试版）不再能直接按 `/downloads/文件名` 下载：
 
 - 网站：`/download-pkg?p=包键`（会话 + XT盒子 的下载门槛）。XT盒子：`/api/box/download`。
-- 软件自动更新：清单带 `auth=1` 时给 `/api/pkg/{文件名}`，网络锁助手 1.0.15、组网助手 1.2.7 带登录令牌，储存端 1.0.70 带本机授权（X-Storaged-Install / X-Storaged-Refresh）。受限前缀在 `app/helpers/GatedPackages.php`。
+- 软件自动更新：清单带 `auth=1` 时给 `/api/pkg/{文件名}`，网络锁助手 1.0.15、组网助手 1.2.7 带登录令牌，储存端 1.0.70 带本机授权（X-Storaged-Install / X-Storaged-Refresh）。受限前缀在 `app/modules/site/helpers/GatedPackages.php`。
 - nginx：`extension/xt.example.test/gated_downloads.rules`，由 `deny_sensitive.conf` 的 `location ^~ /downloads/` 引用（放在外层不生效，`^~` 会跳过外层正则）。浏览器直接打开会跳回 `/download`。
 
 **过渡期**：旧版软件（网络锁助手 ≤1.0.14、组网助手 ≤1.2.6、储存端 ≤1.0.69）自动更新用 Go 默认 UA 直接拉文件，规则里暂时放行 `Go-http-client/`。等旧版基本升完（查 nginx 访问日志里 UA 为 Go-http-client、地址是这几个前缀的请求，连续一周没有就可以），把 `gated_downloads.rules` 里的 if 去掉、直接 `return 302 /download;`，然后执行 `/www/server/nginx/sbin/nginx -t && /www/server/nginx/sbin/nginx -s reload`。

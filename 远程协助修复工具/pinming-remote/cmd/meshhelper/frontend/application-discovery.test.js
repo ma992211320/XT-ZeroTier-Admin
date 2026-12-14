@@ -4,7 +4,7 @@ const nodes=new Map(),el=id=>{if(!nodes.has(id))nodes.set(id,make());return node
 let load,saved;
 const claude='C:\\Users\\demo\\.local\\bin\\claude.exe',node='C:\\Program Files\\nodejs\\node.exe';
 const api={RuleSettings:async()=>({applications:[]}),ApplicationProtectionStatus:async()=>({}),ApplicationRuleHits:async()=>'',BrowserCandidates:async()=>[],SaveApplicationPolicies:async raw=>{saved=JSON.parse(raw);return ''},DiscoverApplications:async()=>({candidates:[{id:'claude',name:'Claude Code',path:claude,source:'用户安装目录',autoSelect:true},{id:'codex',name:'Node.js CLI',path:node,source:'运行中的 CLI',sharedRuntime:true,autoSelect:false}]})};
-vm.runInNewContext(fs.readFileSync(__dirname+'/dist/application-policy.js','utf8'),{document:{getElementById:el,createElement:make},window:{go:{main:{App:api}},addEventListener:(_,fn)=>load=fn},setInterval(){},Date,String,Set});
+vm.runInNewContext(fs.readFileSync(__dirname+'/dist/application-policy.js','utf8'),{document:{getElementById:el,createElement:make},window:{go:{meshdesk:{App:api}},addEventListener:(_,fn)=>load=fn},setInterval(){},Date,String,Set});
 (async()=>{
  await load();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(el('claudePaths').value,claude,'native path automatically found');

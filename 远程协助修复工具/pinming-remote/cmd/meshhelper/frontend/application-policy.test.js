@@ -14,7 +14,7 @@ const api = {
   SaveApplicationPolicies: async raw => { saved = JSON.parse(raw); return ''; }
 };
 vm.runInNewContext(fs.readFileSync(__dirname + '/dist/application-policy.js', 'utf8'), {
-  window: { go: { main: { App: api } }, addEventListener: (_, fn) => { load = fn; } },
+  window: { go: { meshdesk: { App: api } }, addEventListener: (_, fn) => { load = fn; } },
   document: { getElementById: el }, setInterval: fn => { interval = fn; }, Date, String
 });
 (async () => {

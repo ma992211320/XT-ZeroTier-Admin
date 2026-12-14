@@ -16,6 +16,6 @@
 
 指令按服务器串行、领取时原子标记，已领取的指令不自动重放。待领取 5 分钟、执行 15 分钟超时，超时后需核对实际状态再重试。结果先写服务器本机 root 私有回执，再上报；上报失败下次重试回执。订阅 URL 在领取时从队列清除，结果中 URL 脱敏，状态快照只留订阅名称和更新时间，不保存订阅链接和管理密钥。
 
-验证：`tests/server_clashctl_test.php`（PHP 8.2）、`tests/server_clashctl_agent_test.py`、`tests/server_clashctl_view_test.php` 和 `tests/server_clashctl_ui_test.js`。包含输出在进程结束前到达、半行链接脱敏、进度乱序/跨服务器隔离、断线不重复执行、持久回执补传、页面实时阶段与离线恢复。模式验证使用隔离配置与模拟服务，避免切换生产线路。生成的安装脚本与内嵌执行器另做 Bash/Python 语法检查。
+验证：`tests/exit/server_clashctl_test.php`（PHP 8.2）、`tests/exit/server_clashctl_agent_test.py`、`tests/exit/server_clashctl_view_test.php` 和 `tests/exit/server_clashctl_ui_test.js`。包含输出在进程结束前到达、半行链接脱敏、进度乱序/跨服务器隔离、断线不重复执行、持久回执补传、页面实时阶段与离线恢复。模式验证使用隔离配置与模拟服务，避免切换生产线路。生成的安装脚本与内嵌执行器另做 Bash/Python 语法检查。
 
 2026-10-28 上线实测：只读刷新约 1.1 秒领取、1.7 秒完成；Proxy 组测速约 0.7 秒领取、1.9 秒看到执行中输出、6.5 秒返回完整结果。耗时包含网络和本机执行，网页显示还可能有至多约 1 秒的刷新等待；网络异常时不保证该耗时。

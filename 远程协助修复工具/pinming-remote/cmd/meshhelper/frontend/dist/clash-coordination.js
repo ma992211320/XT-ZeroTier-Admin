@@ -1,5 +1,5 @@
 (function(){
- const el=id=>document.getElementById(id),app=()=>window.go.main.App;
+ const el=id=>document.getElementById(id),app=()=>window.go.meshdesk.App;
  async function refresh(){try{
   const status=await app().ClashCoordinationStatus();const age=Date.now()-Date.parse(status.updatedAt||'');
   if(!Number.isFinite(age)||age>90000||age< -5000){el('clashCoordinationStatus').textContent='尚无有效后台交接状态，无法确认接管方';return}

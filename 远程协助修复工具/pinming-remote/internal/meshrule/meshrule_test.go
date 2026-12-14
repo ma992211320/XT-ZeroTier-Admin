@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -13,13 +14,13 @@ import (
 func opts(mode string, items ...string) Options {
 	return Options{
 		Settings:   Settings{Mode: mode, Items: items},
-		ExitIface:  "ZeroTier One [1111111111000001]",
+		ExitIface:  "ZeroTier One [aabbccdd02d2e5cc]",
 		Exclude:    []string{"192.168.42.0/24", "10.0.0.0/8", "192.168.0.0/16"},
 		Controller: "127.0.0.1:19190",
 		Secret:     "s3cret",
 		SelfDomain: "kj1001.top",
 		RuleBase:   "https://zero.kj1001.top/downloads/mesh-rules",
-		SelfIPs:    []string{"203.0.113.20", "bad", "::1"},
+		SelfIPs:    []string{"203.0.113.10", "bad", "::1"},
 	}
 }
 
@@ -60,7 +61,8 @@ func TestSmartRules(t *testing.T) {
 		t.Fatalf("rules = %v", r)
 	}
 	// 与 Clash Verge 常用的 Loyalsoldier 白名单模式同序
-	want := []string{"DOMAIN-SUFFIX,chatgpt.com,出口", "RULE-SET,applications,DIRECT", "RULE-SET,private,DIRECT", "RULE-SET,icloud,DIRECT",
+	want := []string{"DOMAIN-SUFFIX,chatgpt.com,出口", "DOMAIN-SUFFIX,qcc.com,DIRECT", "DOMAIN-SUFFIX,qichacha.com,DIRECT",
+		"DOMAIN-SUFFIX,juhe.cn,DIRECT", "RULE-SET,applications,DIRECT", "RULE-SET,private,DIRECT", "RULE-SET,icloud,DIRECT",
 		"RULE-SET,apple,DIRECT", "RULE-SET,google,出口", "RULE-SET,proxy,出口", "RULE-SET,direct,DIRECT",
 		"RULE-SET,lancidr,DIRECT,no-resolve", "RULE-SET,cncidr,DIRECT,no-resolve", "RULE-SET,telegramcidr,出口,no-resolve",
 		"GEOIP,LAN,DIRECT", "GEOIP,CN,DIRECT", "MATCH,出口"}
@@ -73,11 +75,32 @@ func TestSmartRules(t *testing.T) {
 	if start < 0 || !reflect.DeepEqual(r[start:], want) {
 		t.Fatalf("smart rules = %v", r)
 	}
-	for _, s := range []string{`"interface-name": "ZeroTier One [1111111111000001]"`, `"geosite:geolocation-!cn"`,
+	for _, s := range []string{`"interface-name": "ZeroTier One [aabbccdd02d2e5cc]"`, `"geosite:geolocation-!cn"`,
 		`"url": "https://zero.kj1001.top/downloads/mesh-rules/cncidr.txt"`, `"interval": 86400`, `"geo-auto-update": true`} {
 		if !strings.Contains(string(b), s) {
 			t.Fatalf("config missing %s:\n%s", s, b)
 		}
+	}
+}
+
+func TestSmartDomesticDirectRespectsExplicitExit(t *testing.T) {
+	o := opts(ModeSmart, "juhe.cn")
+	b, err := Config(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := rulesOf(t, b)
+	forced := slices.Index(rules, "DOMAIN-SUFFIX,juhe.cn,"+ExitProxy)
+	direct := slices.Index(rules, "DOMAIN-SUFFIX,juhe.cn,DIRECT")
+	if forced < 0 || forced >= direct {
+		t.Fatalf("explicit exit must precede domestic defaults: %v", rules)
+	}
+	var config protectedDNSConfig
+	if err := json.Unmarshal(b, &config); err != nil {
+		t.Fatal(err)
+	}
+	if policy := config.DNS.Policy["+.juhe.cn"]; len(policy) == 0 || !strings.HasSuffix(policy[0], "#"+ExitProxy) {
+		t.Fatalf("explicit exit DNS overridden: %v", policy)
 	}
 }
 
@@ -98,7 +121,7 @@ func TestSelfSiteBypassesTun(t *testing.T) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		t.Fatal(err)
 	}
-	if !contains(c.Tun.Exclude, "203.0.113.20/32") || contains(c.Tun.Exclude, "bad/32") || len(c.Tun.Exclude) != 4 {
+	if !contains(c.Tun.Exclude, "203.0.113.10/32") || contains(c.Tun.Exclude, "bad/32") || len(c.Tun.Exclude) != 4 {
 		t.Errorf("route-exclude-address = %v", c.Tun.Exclude)
 	}
 	if !contains(c.DNS.Filter, "kj1001.top") || !contains(c.DNS.Filter, "+.kj1001.top") {

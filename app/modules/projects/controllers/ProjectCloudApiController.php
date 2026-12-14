@@ -140,7 +140,12 @@ class ProjectCloudApiController {
     public function setRetain() {
         $this->run(function () {
             $b = $this->body();
-            $this->ok($this->svc()->storageSetRetain($this->storageLicense($b), (string) ($b['project_id'] ?? ''), isset($b['on']) ? !empty($b['on']) : null));
+            $license=$this->storageLicense($b);
+            if (array_key_exists('share_id',$b)) {
+                if (array_key_exists('project_id',$b)) { throw new CloudFault('INVALID_INPUT','请指定一个共享或项目',400); }
+                $this->ok($this->svc()->storageSetShareRetain($license,$b['share_id'],$b['on'] ?? null));
+            }
+            $this->ok($this->svc()->storageSetRetain($license, (string) ($b['project_id'] ?? ''), isset($b['on']) ? !empty($b['on']) : null));
         });
     }
 
@@ -224,6 +229,34 @@ class ProjectCloudApiController {
             throw new CloudFault('FORBIDDEN', '请用储存端机主的账号登录后再购买', 403);
         }
         return [$lic, $user];
+    }
+
+    public function mirrorHead() {
+        $this->run(function () {
+            $b = $this->body();
+            $this->ok($this->svc()->storageMirrorHead($this->storageLicense($b), (string) ($b['project_id'] ?? ''), ($b['project_root_files'] ?? false) === true));
+        });
+    }
+
+    public function mirrorPage() {
+        $this->run(function () {
+            $b = $this->body();
+            $this->ok($this->svc()->storageMirrorPage($this->storageLicense($b), (string) ($b['project_id'] ?? ''), $b['after_id'] ?? null, $b['upper_id'] ?? null, ($b['project_root_files'] ?? false) === true));
+        });
+    }
+
+    public function mirrorMove() {
+        $this->run(function () {
+            $b = $this->body();
+            $this->ok($this->svc()->storageMirrorMove($this->storageLicense($b), $b));
+        });
+    }
+
+    public function mirrorDropPage() {
+        $this->run(function () {
+            $b = $this->body();
+            $this->ok($this->svc()->storageMirrorDropPage($this->storageLicense($b), (string) ($b['project_id'] ?? ''), $b['file_ids'] ?? null, ($b['project_root_files'] ?? false) === true));
+        });
     }
 
     public function mirrorList() {

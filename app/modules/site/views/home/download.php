@@ -61,7 +61,7 @@ $hasBeta = $hasProjectsBeta || $dl['xtBoxBeta'] || $dl['assistBeta'] || $hasPrin
             <h2>XT盒子 · 本站所有软件一处装好</h2>
             <div class="tiles">
                 <?php
-                HomeDownloads::renderTile('XT盒子', '一键安装、更新、打开、卸载本站所有软件；登录后可装已购买的软件，并自动登录网络锁助手、组网助手等', $dl['xtBox'], ['icon' => 'xtbox', 'kind' => '安装版', 'tag' => '推荐']);
+                HomeDownloads::renderTile('XT盒子', '一键安装、更新、打开、卸载本站软件。Windows 组网出口、分流和防护已在盒子的「组网」里，不必再单独安装组网助手', $dl['xtBox'], ['icon' => 'xtbox', 'kind' => '安装版', 'tag' => '推荐']);
                 ?>
             </div>
             <span class="small-note">装了盒子就不用再逐个下载；需要购买的软件（如储存端）在盒子里登录后才能装。仅 Win10/11 64 位。</span>
@@ -148,13 +148,15 @@ $hasBeta = $hasProjectsBeta || $dl['xtBoxBeta'] || $dl['assistBeta'] || $hasPrin
             <h2>XT组网助手 · 指定设备出口上网的电脑</h2>
             <div class="tiles">
                 <?php
-                HomeDownloads::renderTile('XT组网助手', '登录后选择出口，本机上网流量从出口设备出去，组网互访照常；出口连不上自动恢复直连；仅 Win10/11 64 位', $dl['meshHelper'], $pg('meshHelper') + ['icon' => 'meshhelper', 'kind' => '安装版']);
+                if (!empty($dl['xtBox'])) {
+                    HomeDownloads::renderTile('Windows 组网', '已包含在 XT盒子里。安装盒子后打开左侧「组网」，选择出口、分流和防护；仅 Win10/11 64 位', $dl['xtBox'], ['icon' => 'xtbox', 'kind' => '随 XT盒子', 'tag' => '推荐']);
+                }
                 if ($dl['meshHelperMac']) {
                     HomeDownloads::renderTile('XT组网助手', 'Apple 芯片 Mac 版，适用于 macOS 12 及以上；已完成 Developer ID 签名和 Apple 公证，解压后双击应用安装', $dl['meshHelperMac'], ['icon' => 'mac', 'kind' => 'Mac 版', 'tag' => '已公证']);
                 }
                 ?>
             </div>
-            <span class="small-note">需要本站账号；出口由网络管理员在网站「网络详情 → 出口」里设置（服务器或路由器），本机走哪个出口可在网站或助手里选。<?php if ($dl['meshHelperMac']): ?>Mac 版只支持 Apple 芯片；旧版用户请下载本安装包，解压后双击应用升级，并按 macOS 提示授权安装。<?php endif; ?><b>Linux 服务器（无桌面，x86_64 / ARM64）</b>：在网站网络详情点「添加 Linux 设备」生成一键安装命令，装好后在网站上选出口和分流方式。</span>
+            <span class="small-note">需要本站账号；出口由网络管理员在网站「网络详情 → 出口」里设置（服务器或路由器）。Windows 在 XT盒子的「组网」里选出口。<?php if ($dl['meshHelperMac']): ?>Mac 版只支持 Apple 芯片；旧版用户请下载本安装包，解压后双击应用升级，并按 macOS 提示授权安装。<?php endif; ?><b>Linux 服务器（无桌面，x86_64 / ARM64）</b>：在网站网络详情点「添加 Linux 设备」生成一键安装命令，装好后在网站上选出口和分流方式。以前单独安装的 Windows 组网助手可以卸载，避免和盒子同时改路由。</span>
         </div>
         <?php endif; ?>
 

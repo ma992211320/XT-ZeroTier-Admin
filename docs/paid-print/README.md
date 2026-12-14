@@ -85,7 +85,7 @@ Windows 10/11 x64 独立测试版本，通过 `paidprint` build tag 构建，同
 ## 构建和验证
 
 ```sh
-/www/server/php/80/bin/php tests/print_billing_service_test.php
+/www/server/php/80/bin/php tests/print/print_billing_service_test.php
 cd 远程协助修复工具/pinming-projects
 ./publish-print-paid-beta.sh CS1.0.2
 ```

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,7 +31,7 @@ const (
 	cloudEvery        = 30 * time.Second
 	cloudIdleEvery    = 5 * time.Minute // 没开通时少问几次
 	cloudProjResend   = 10 * time.Minute
-	cloudMirrorEvery  = 5 * time.Minute
+	cloudMirrorEvery  = 30 * time.Second
 	cloudMirrorSettle = time.Minute // 刚改过的文件可能还在写，等一会儿再推
 	cloudLedgerKeep   = 30 * 24 * time.Hour
 )
@@ -41,12 +40,13 @@ type cloudSync struct {
 	runMu    sync.Mutex
 	mirrorMu sync.Mutex
 
-	mu         sync.Mutex
-	nextAt     time.Time
-	projHash   string
-	projSentAt time.Time
-	mirrorAt   time.Time
-	retain     []string
+	mu          sync.Mutex
+	nextAt      time.Time
+	projHash    string
+	projSentAt  time.Time
+	mirrorAt    time.Time
+	mirrorHeads map[string]time.Time
+	retain      []string
 }
 
 func (rt *Runtime) cloudDir(parts ...string) string {
@@ -112,6 +112,15 @@ func (rt *Runtime) runCloudSyncOnce() {
 	c.mu.Lock()
 	if send {
 		c.projHash, c.projSentAt = hash, time.Now()
+	}
+	active := make(map[string]bool, len(res.RetainProjects))
+	for _, pid := range res.RetainProjects {
+		active[pid] = true
+	}
+	for pid := range c.mirrorHeads {
+		if !active[pid] {
+			delete(c.mirrorHeads, pid)
+		}
 	}
 	c.retain = res.RetainProjects
 	c.mu.Unlock()
@@ -397,261 +406,4 @@ func joinRel(rel, name string) string {
 		return name
 	}
 	return rel + "/" + name
-}
-
-// ---------------------------------------------------------------- 云端保留镜像
-
-// mirrorCacheItem 本地文件内容哈希缓存，大小和修改时间不变就不重算。
-type mirrorCacheItem struct {
-	Size  int64  `json:"size"`
-	MTime int64  `json:"mtime"`
-	SHA   string `json:"sha"`
-	OpID  string `json:"op,omitempty"` // 正在推的上传，断了下次接着传
-	OpSHA string `json:"opSha,omitempty"`
-}
-
-func (rt *Runtime) loadMirrorCache() map[string]mirrorCacheItem {
-	m := map[string]mirrorCacheItem{}
-	if b, err := os.ReadFile(rt.cloudDir("mirror-cache.json")); err == nil {
-		_ = json.Unmarshal(b, &m)
-	}
-	return m
-}
-
-func (rt *Runtime) saveMirrorCache(m map[string]mirrorCacheItem) {
-	b, _ := json.Marshal(m)
-	path := rt.cloudDir("mirror-cache.json")
-	_ = os.MkdirAll(filepath.Dir(path), 0o700)
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, b, 0o600) == nil {
-		_ = os.Rename(tmp, path)
-	}
-}
-
-type localFile struct {
-	category, rel, name, path string
-	size                      int64
-	mtime                     time.Time
-}
-
-func mirrorKey(category, rel, name string) string { return category + "\x00" + rel + "\x00" + name }
-
-// cloudMirrorMaybe 每 5 分钟比对一次云端保留项目，同一时间只跑一份。
-func (rt *Runtime) cloudMirrorMaybe(api *pmcloud.Storage, retain []string) {
-	c := &rt.cloud
-	if len(retain) == 0 {
-		return
-	}
-	c.mu.Lock()
-	due := time.Since(c.mirrorAt) >= cloudMirrorEvery
-	c.mu.Unlock()
-	if !due || !c.mirrorMu.TryLock() {
-		return
-	}
-	defer c.mirrorMu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		c.mirrorAt = time.Now()
-		c.mu.Unlock()
-	}()
-	cache := rt.loadMirrorCache()
-	defer rt.saveMirrorCache(cache)
-	for _, pid := range retain {
-		select {
-		case <-rt.stop:
-			return
-		default:
-		}
-		if err := rt.mirrorProject(api, pid, cache); err != nil {
-			log.Printf("云端保留同步失败（项目 %s）: %v", pid, err)
-			if pmcloud.IsCode(err, "QUOTA_EXCEEDED") {
-				return
-			}
-		}
-	}
-}
-
-func (rt *Runtime) mirrorProject(api *pmcloud.Storage, projectID string, cache map[string]mirrorCacheItem) error {
-	p, err := rt.st.ProjectByID(projectID)
-	if err != nil {
-		return nil // 项目刚被删，网站下一轮就知道了
-	}
-	sh, err := rt.st.ShareByID(p.ShareID)
-	if err != nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	remote, err := api.MirrorList(ctx, projectID)
-	cancel()
-	if err != nil {
-		return err
-	}
-	byKey := map[string]pmcloud.MirrorFile{}
-	for _, f := range remote {
-		byKey[mirrorKey(f.Category, f.RelDir, f.Name)] = f
-	}
-
-	// 项目目录读不到（硬盘掉线、盘符变了、没权限）时什么都不能删，否则整套镜像会被当成本地已删
-	if st, err := os.Stat(rt.st.ProjectPath(sh, p)); err != nil || !st.IsDir() {
-		return fmt.Errorf("项目目录读不到，这轮不比对: %v", err)
-	}
-	var locals []localFile
-	var walkErr error
-	for _, cat := range p.Categories {
-		if err := rt.walkCategory(sh, p, cat, "", &locals); err != nil && walkErr == nil {
-			walkErr = err
-		}
-	}
-	sort.Slice(locals, func(i, j int) bool { return locals[i].path < locals[j].path })
-
-	seen := map[string]bool{}
-	for _, lf := range locals {
-		select {
-		case <-rt.stop:
-			return nil
-		default:
-		}
-		k := mirrorKey(lf.category, lf.rel, lf.name)
-		seen[k] = true
-		if time.Since(lf.mtime) < cloudMirrorSettle {
-			continue
-		}
-		sum, err := cachedSHA(cache, lf)
-		if err != nil {
-			continue // 文件被占用等，下次再说
-		}
-		if r, ok := byKey[k]; ok && r.Size == lf.size && strings.EqualFold(r.SHA256, sum) {
-			continue
-		}
-		if err := rt.pushMirror(api, sh.ID, projectID, lf, sum, cache); err != nil {
-			if pmcloud.IsCode(err, "QUOTA_EXCEEDED") || pmcloud.IsCode(err, "INVALID_INPUT") && strings.Contains(err.Error(), "没开云端保留") {
-				return err
-			}
-			log.Printf("推送云端副本失败（%s）: %v", lf.name, err)
-		}
-	}
-	if walkErr != nil {
-		return fmt.Errorf("本地目录没读全，这轮不撤云端副本: %w", walkErr)
-	}
-	var gone []int64
-	for k, r := range byKey {
-		if !seen[k] {
-			gone = append(gone, r.FileID)
-		}
-	}
-	if len(gone) > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		return api.MirrorDrop(ctx, gone)
-	}
-	return nil
-}
-
-// walkCategory 递归列出分类下的可见文件（版本旁路、系统目录由 ListDir 过滤）。
-// 有目录或文件读不到就返回错误，调用方据此不撤云端副本；子目录出错也会继续扫其余部分。
-func (rt *Runtime) walkCategory(sh *store.Share, p *store.Project, category, rel string, out *[]localFile) error {
-	items, err := rt.st.ListDir(p.ID, category, rel)
-	if err != nil {
-		return err
-	}
-	dir, err := rt.st.CategoryRelPath(sh, p, category, rel)
-	if err != nil {
-		return err
-	}
-	var firstErr error
-	for _, it := range items {
-		if it.IsDir {
-			if err := rt.walkCategory(sh, p, category, joinRel(rel, it.Name), out); err != nil && firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		path := filepath.Join(dir, it.Name)
-		st, err := os.Stat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue // 刚被删掉，确实没了
-		}
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if !st.Mode().IsRegular() {
-			continue
-		}
-		*out = append(*out, localFile{category: category, rel: rel, name: it.Name, path: path, size: st.Size(), mtime: st.ModTime()})
-	}
-	return firstErr
-}
-
-func cachedSHA(cache map[string]mirrorCacheItem, lf localFile) (string, error) {
-	it, ok := cache[lf.path]
-	if ok && it.Size == lf.size && it.MTime == lf.mtime.UnixNano() && it.SHA != "" {
-		return it.SHA, nil
-	}
-	sum, err := pmcloud.FileSHA256(lf.path)
-	if err != nil {
-		return "", err
-	}
-	it.Size, it.MTime, it.SHA = lf.size, lf.mtime.UnixNano(), sum
-	cache[lf.path] = it
-	return sum, nil
-}
-
-func (rt *Runtime) pushMirror(api *pmcloud.Storage, shareID, projectID string, lf localFile, sum string, cache map[string]mirrorCacheItem) error {
-	it := cache[lf.path]
-	if it.OpID == "" || it.OpSHA != sum {
-		it.OpID, it.OpSHA = pmcloud.NewOpID(), sum
-		cache[lf.path] = it
-		rt.saveMirrorCache(cache)
-	}
-	req := pmcloud.UploadReq{
-		Target: pmcloud.Target{ShareID: shareID, ProjectID: projectID, Category: lf.category, RelDir: lf.rel, Name: lf.name},
-		OpID:   it.OpID, Size: lf.size, SHA256: sum,
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		select {
-		case <-rt.stop:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	for attempt := 0; attempt < 3; attempt++ {
-		plan, err := api.MirrorInit(ctx, req)
-		if err != nil {
-			if pmcloud.IsCode(err, "UPLOAD_EXPIRED") {
-				it.OpID = pmcloud.NewOpID()
-				cache[lf.path] = it
-				req.OpID = it.OpID
-				continue
-			}
-			return err
-		}
-		if !plan.Done {
-			err = pmcloud.PutParts(ctx, lf.path, lf.size, *plan, nil)
-			if errors.Is(err, pmcloud.ErrURLExpired) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if err := api.MirrorComplete(ctx, plan.FileID); err != nil {
-				if pmcloud.IsCode(err, "UPLOAD_EXPIRED") {
-					it.OpID = pmcloud.NewOpID()
-					cache[lf.path] = it
-					req.OpID = it.OpID
-					continue
-				}
-				return err
-			}
-		}
-		it.OpID, it.OpSHA = "", ""
-		cache[lf.path] = it
-		log.Printf("已推送云端副本：%s/%s", lf.category, joinRel(lf.rel, lf.name))
-		return nil
-	}
-	return errors.New("多次重试仍未传完，下次继续")
 }

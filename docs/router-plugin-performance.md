@@ -56,9 +56,9 @@ python3 scripts/router-memory-benchmark.py router-plugin/root/usr/lib/kjrouter f
 
 ```sh
 python3 router-plugin/build.py --output-dir /tmp/kjrouter-release-1.1.2
-KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.2 python3 tests/router_agent_test.py
-python3 tests/router_websocket_test.py
-KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.2 python3 tests/router_feed_test.py
+KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.2 python3 tests/router/router_agent_test.py
+python3 tests/router/router_websocket_test.py
+KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.2 python3 tests/router/router_feed_test.py
 ```
 
 发布前仍需在目标 QWRT 上测量正常连接、打开远程后台、TTYD 和大响应并发时的代理与 ZeroTier RSS/PSS，并检查真实 DNS、跨网段访问和在线升级。当前包通过构建、模拟功能与签名验证，不代表完成真机验收。

@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XT项目管理 · 首次使用说明</title>
+<style>
+:root{color-scheme:light;--ink:#132743;--muted:#50637d;--bg:#f3f7fc;--panel:#fff;--line:#d9e4f1;--blue:#1d5cb7;--pale:#e9f2ff;--navy:#122a4a;--good:#146143;--warn:#775216}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:76px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Microsoft YaHei","PingFang SC","Droid Sans Fallback",system-ui,sans-serif}
+a{color:var(--blue);text-underline-offset:3px}
+button,input{font:inherit}
+button{cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #618fcb;outline-offset:3px}
+button:disabled{cursor:not-allowed;opacity:.55}
+h1,h2,h3,p,figure{margin:0}
+h1,h2,h3{line-height:1.3}
+h2{font-size:clamp(1.4rem,3vw,1.8rem)}
+h3{font-size:1.07rem;margin-bottom:.32rem}
+code{font:700 .95em/1.5 ui-monospace,Consolas,"DejaVu Sans Mono",monospace;white-space:nowrap}
+.wrap{width:min(1100px,calc(100% - 40px));margin-inline:auto}
+header{background:var(--navy);border-bottom:1px solid #345373;color:#fff}
+.topbar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0}
+.brand{font-weight:800}
+.topbar nav{display:flex;gap:20px;font-size:.91rem;white-space:nowrap}
+.topbar a{color:#e1efff;text-decoration:none}
+.topbar a:hover{text-decoration:underline}
+.hero{background:var(--navy);color:#fff;padding:37px 0 42px}
+.hero-inner{display:grid;grid-template-columns:1fr minmax(280px,350px);gap:26px;align-items:center}
+.hero h1{font-size:clamp(2rem,5.5vw,3.1rem);margin-bottom:12px;letter-spacing:-.03em}
+.hero h1 span{display:inline-block}
+.hero p{color:#d7e7fb}
+.keys{background:#203e64;border:1px solid #496483;border-radius:13px;padding:14px 17px;min-width:0}
+.keys .label{display:block;font-weight:700;font-size:.88rem;color:#e2edfc;margin-bottom:5px}
+.key-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 12px}
+.keys code{font-size:1.12rem;color:white;user-select:all}
+.keys .address{margin-top:10px;padding-top:8px;border-top:1px solid #496483;font-size:.9rem}
+.keys .address code{font-size:.95rem}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid #b9cde5;border-radius:8px;background:#fff;color:#173d6d;padding:7px 13px;font-weight:700;text-decoration:none;line-height:1.4;min-height:38px}
+.btn:hover:not(:disabled){background:#edf5ff}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:white}
+.btn.primary:hover:not(:disabled){background:#174b98}
+.btn.small{font-size:.9rem;padding:5px 10px}
+.copy-state{display:block;margin-top:6px;min-height:1.4em;color:#d1edff;font-size:.8rem}
+main{padding:30px 0 55px}
+section+section{margin-top:34px}
+.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:13px}
+.section-head p{color:var(--muted);font-size:.93rem;margin-top:6px}
+.demo{display:grid;grid-template-columns:218px minmax(0,1fr);border:1px solid var(--line);border-radius:14px;overflow:hidden;background:white}
+.demo-nav{list-style:none;margin:0;padding:0;background:#eef4fc;border-right:1px solid var(--line)}
+.demo-nav li{padding:13px 15px;color:var(--muted);border-bottom:1px solid var(--line);font-size:.9rem}
+.demo-nav li[aria-current="step"]{background:#dceaff;color:#154584;font-weight:800;border-left:4px solid var(--blue);padding-left:11px}
+.demo-nav li[data-done]{color:var(--good)}
+.demo-panel{padding:18px 22px;min-height:295px}
+.demo-bar{display:flex;gap:12px;justify-content:space-between;align-items:center;margin-bottom:12px}
+.demo-bar p{font-size:.84rem;color:var(--muted)}
+.demo-card{border:1px solid var(--line);background:#f9fbff;border-radius:10px;padding:17px;min-height:205px}
+.demo-card>p{margin:6px 0 12px;color:var(--muted)}
+.form-row,.actions{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin-top:9px}
+.field{display:grid;gap:4px;min-width:0;font-weight:700;font-size:.9rem}
+.field input{width:100%;min-width:0;background:white;border:1px solid #aabeda;border-radius:7px;color:var(--ink);padding:7px 9px}
+.field.wide{width:min(100%,260px)}
+.field.port{width:100px}
+.form-status{font-size:.91rem;color:var(--warn);margin-top:8px;min-height:1.4em}
+.notice{padding:8px 11px;background:#fff4dc;border-radius:7px;color:var(--warn);margin:8px 0}
+.notice.good{background:#e8f6ee;color:var(--good)}
+.result{margin-top:10px;border:1px solid var(--line);border-radius:8px;background:#fff;padding:8px 10px}
+.result .btn{width:100%;justify-content:space-between;text-align:left}
+.toc{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}
+.toc a{color:#24476e;background:#fff;border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:.9rem;text-decoration:none}
+.toc a:hover{background:var(--pale)}
+.chapter{padding:19px 22px 17px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.chapter+.chapter{margin-top:15px}
+.chapter h3.heading{font-size:1.24rem;margin-bottom:13px}
+.step{display:grid;grid-template-columns:32px minmax(0,1fr);gap:10px;align-items:start;margin:13px 0}
+.step + .step{border-top:1px solid var(--line);padding-top:13px}
+.num{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;background:var(--pale);color:#205391;font-weight:800}
+.step p+p{margin-top:5px}
+.step code{background:var(--pale);padding:2px 5px;border-radius:5px;user-select:all}
+.copy-inline{margin-left:6px;vertical-align:middle}
+.shots{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 18px;margin:11px 0 2px}
+.shot{width:min(100%,var(--image-width,700px))}
+.shot button{display:block;width:100%;padding:0;overflow:hidden;border:1px solid #c4d2e3;border-radius:8px;background:#edf4fc;color:inherit;text-align:left}
+.shot button:hover{border-color:#577fae}
+.shot img{display:block;width:100%;height:auto}
+.shot figcaption{padding-top:4px;color:var(--muted);font-size:.83rem}
+.crop{display:block;position:relative;overflow:hidden}
+.crop img{position:absolute;max-width:none}
+.choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:9px}
+.choices>div{background:#edf4fd;border-radius:8px;padding:9px 12px}
+.choices strong{display:block}
+.source-note{margin:14px 0 0;color:var(--muted);font-size:.84rem}
+dialog{background:white;border:1px solid var(--line);border-radius:13px;width:min(940px,calc(100% - 30px));max-height:calc(100% - 30px);padding:12px}
+dialog::backdrop{background:#12253fc9}
+.dialog-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding-bottom:8px}
+dialog img{display:block;max-width:100%;max-height:calc(88vh - 52px);margin:auto;object-fit:contain}
+dialog .crop img{max-height:none;margin:0}
+footer{border-top:1px solid var(--line);padding:15px 0 30px;color:var(--muted);font-size:.86rem}
+[hidden]{display:none!important}
+@media(max-width:730px){
+  .hero-inner{grid-template-columns:1fr}
+  .hero{padding:23px 0 26px}
+  .demo{grid-template-columns:1fr}
+  .demo-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-right:0;border-bottom:1px solid var(--line)}
+  .demo-nav li{padding:9px 6px;text-align:center;border-bottom:0;border-right:1px solid var(--line);line-height:1.4;font-size:.8rem}
+  .demo-nav li[aria-current="step"]{padding-left:6px;border-left:0;box-shadow:inset 0 -3px var(--blue)}
+  .demo-nav li:last-child{border-right:0}
+  .demo-panel,.chapter{padding:13px}
+}
+@media(max-width:440px){
+  .wrap{width:calc(100% - 24px)}
+  .topbar nav{gap:10px}
+  .step{grid-template-columns:26px minmax(0,1fr);gap:7px}
+  .num{width:25px;height:25px}
+  .choices{grid-template-columns:1fr}
+  .demo-panel{padding:10px}
+  .demo-card{padding:12px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header><div class="wrap topbar"><span class="brand">XT项目管理</span><nav aria-label="页面导航"><a href="#demo">操作演示</a><a href="#guide">操作步骤</a></nav></div></header>
+<div class="hero"><div class="wrap hero-inner">
+  <div><h1><span>XT项目管理</span><wbr><span>首次使用说明</span></h1><p>在 Windows 电脑上完成安装、入网和授权，打开「XT-公司资料」。</p></div>
+  <div class="keys"><span class="label">示例网络 ID</span>
+    <div class="key-row"><code>aabbccdd01987427</code><button class="btn small" type="button" data-copy-id>复制网络 ID</button></div>
+    <span class="copy-state" id="copy-state" role="status" aria-live="polite"></span>
+    <p class="address">储存端 <code>192.0.2.61</code>　端口 <code>7820</code></p>
+  </div>
+</div></div>
+<main class="wrap">
+<section id="demo" aria-labelledby="demo-title">
+  <div class="section-head"><div><h2 id="demo-title">动手练习</h2><p>在网页中模拟点击。练习使用示例状态，不会提交真实入网或授权申请。</p></div></div>
+  <div class="demo">
+    <ol class="demo-nav" aria-label="演示进度">
+      <li aria-current="step">加入公司网络</li><li>连接并等待授权</li><li>打开公司资料</li>
+    </ol>
+    <div class="demo-panel">
+      <div class="demo-bar"><p id="demo-location">XT盒子 → 网络管理</p><button class="btn small" id="reset" type="button">重新演示</button></div>
+      <div class="demo-card" id="stage"></div>
+      <noscript><p>开启浏览器的 JavaScript 后可使用演示和复制按钮。下方操作说明可以直接查看。</p></noscript>
+    </div>
+  </div>
+</section>
+<section id="guide" aria-labelledby="guide-title">
+  <div class="section-head"><div><h2 id="guide-title">操作步骤</h2><p>以下网络 ID 和储存端地址仅供演示，使用时请向管理员获取实际参数。</p></div></div>
+  <nav class="toc" aria-label="教程目录">
+    <a href="#install">安装和注册</a><a href="#box">登录与装工具</a><a href="#network">安装用户端和入网</a><a href="#connection">连接和授权</a><a href="#files">查看资料</a>
+  </nav>
+  <article class="chapter" id="install"><h3 class="heading">下载 XT盒子并注册</h3>
+    <div class="step"><span class="num">1</span><div><h3>下载并安装 XT盒子</h3><p>打开<a href="https://zero.kj1001.top/download" target="_blank" rel="noopener noreferrer">网站下载中心</a>，点击<strong>「XT盒子」</strong>安装版。下载完成后双击安装包，按提示安装。</p></div></div>
+    <div class="step"><span class="num">2</span><div><h3>用真实姓名注册</h3><p>打开<a href="https://zero.kj1001.top/register" target="_blank" rel="noopener noreferrer">网页注册页</a>。<strong>用户名填写本人真实姓名</strong>，方便管理员识别。</p><p>填写自己的邮箱，点<strong>「获取验证码」</strong>，把邮件中的验证码填回网页。设置并确认密码，再点<strong>「验证邮箱并注册」</strong>。</p></div></div>
+  </article>
+  <article class="chapter" id="box"><h3 class="heading">登录 XT盒子并安装 ZeroTier</h3>
+    <div class="step"><span class="num">3</span><div><h3>打开 XT盒子并登录</h3><p>打开<strong>「XT盒子」</strong>，点击左侧<strong>「个人中心」</strong>。填写注册时使用的邮箱和密码，点击<strong>「登录」</strong>。</p></div></div>
+    <div class="step"><span class="num">4</span><div><h3>在通用工具里安装 ZeroTier</h3><p>点击<strong>「应用中心 → 通用工具」</strong>，找到<strong>「ZeroTier One」</strong>，点<strong>「安装」</strong>，等待完成。</p></div></div>
+  </article>
+  <article class="chapter" id="network"><h3 class="heading">安装用户端并加入公司网络</h3>
+    <div class="step"><span class="num">5</span><div><h3>安装 XT项目管理用户端</h3><p>点击<strong>「应用中心 → 用户端」</strong>，找到<strong>「XT项目管理 用户端」</strong>，点<strong>「安装」</strong>。</p></div></div>
+    <div class="step"><span class="num">6</span><div><h3>加入公司网络</h3><p>点<strong>「网络管理」</strong>，再点右上角<strong>「＋ 加入网络」</strong>。将网络 ID 粘贴到弹窗，点击<strong>「加入网络」</strong>。</p><p><code>aabbccdd01987427</code> <button class="btn small copy-inline" type="button" data-copy-id>复制网络 ID</button></p></div></div>
+    <div class="step"><span class="num">7</span><div><h3>等待管理员同意加入</h3><p>看到<strong>「等待授权」</strong>时先等管理员批准。网络显示<strong>「已连接」</strong>后再继续。</p></div></div>
+  </article>
+  <article class="chapter" id="connection"><h3 class="heading">连接公司储存端并申请授权</h3>
+    <div class="step"><span class="num">8</span><div><h3>打开 XT项目管理用户端</h3><p>回到<strong>「应用中心 → 用户端」</strong>，找到<strong>「XT项目管理 用户端」</strong>，点<strong>「打开」</strong>。</p></div></div>
+    <div class="step"><span class="num">9</span><div><h3>在连接设置里连接储存端</h3><p>在用户端点击右上角<strong>「连接设置」</strong>，任选一种方式连接。</p><div class="choices">
+      <div><strong>自动查找</strong>点击「自动查找」，选择 示例储存端（<code>192.0.2.61</code>）。</div>
+      <div><strong>手动输入</strong>「储存端 IP」填 <code>192.0.2.61</code>，端口填 <code>7820</code>，点「连接」。</div>
+    </div></div></div>
+    <div class="step"><span class="num">10</span><div><h3>联系管理员，开通资料访问权限</h3><p>连接后，联系管理员，报上注册时填的姓名，请管理员批准这台电脑访问 XT项目管理里的资料。</p></div></div>
+  </article>
+  <article class="chapter" id="files"><h3 class="heading">在软件或「此电脑」里查看资料</h3>
+    <div class="step"><span class="num">11</span><div><h3>打开「公司资料」</h3><p>管理员授权后，在连接设置左上角点<strong>「← 返回文件」</strong>，等待约 <strong>30 秒</strong>。在文件页左侧找到<strong>「公司资料」</strong>。</p><div class="choices">
+      <div><strong>在软件里看</strong>点击左侧「公司资料」，右侧会显示文件列表。</div>
+      <div><strong>在 Windows 里看</strong>点击「公司资料」旁的「此电脑」，在 Windows「此电脑」中双击「XT-公司资料」。</div>
+    </div></div></div>
+  </article>
+  
+</section>
+</main>
+<footer><div class="wrap">XT项目管理 · Windows 员工使用说明</div></footer>
+<dialog id="shot-dialog" aria-labelledby="dialog-title">
+  <div class="dialog-head"><strong id="dialog-title"></strong><form method="dialog"><button class="btn small">关闭</button></form></div>
+  <img id="dialog-image" alt="">
+</dialog>
+<script>
+'use strict';
+const NETWORK_ID = 'aabbccdd01987427';
+const SERVER_IP = '192.0.2.61';
+const PORT = '7820';
+const boxRuntime = window.top !== window ? window.parent.runtime : null;
+if (boxRuntime?.BrowserOpenURL) {
+  document.querySelectorAll('a[target="_blank"]').forEach(link => {
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      boxRuntime.BrowserOpenURL(link.href);
+    });
+  });
+}
+const stage = document.getElementById('stage');
+const locationLabel = document.getElementById('demo-location');
+const indicators = [...document.querySelectorAll('.demo-nav li')];
+const reset = document.getElementById('reset');
+const button = (label, action, primary = true) => `<button type="button" class="btn${primary ? ' primary' : ''}" data-action="${action}">${label}</button>`;
+const scenes = {
+  network: [0, 'XT盒子 → 网络管理', () => `
+    <h3>网络管理</h3><p>在 XT盒子的「网络管理」里，点击右上角的「加入网络」。</p>
+    ${button('＋ 加入网络','join')}`],
+  join: [0, 'XT盒子 → 网络管理 → 加入网络', () => `
+    <h3>加入 ZeroTier 网络</h3>
+    <p>把页面上方复制的网络 ID 粘贴到输入框，也可以点击「填入示例 ID」。</p>
+    <form id="join-form">
+      <div class="form-row"><label class="field wide">网络 ID<input id="network-id" maxlength="16" placeholder="输入 16 位网络 ID" autocomplete="off" spellcheck="false" aria-describedby="join-status"></label>
+      ${button('填入示例 ID','fill-id',false)}<button class="btn primary" type="submit">加入网络</button></div>
+      <div class="form-status" id="join-status" role="status"></div>
+    </form>`],
+  waiting: [0, 'XT盒子 → 网络管理', () => `
+    <h3>已提交入网申请</h3><div class="notice" role="status">等待授权 · <code>${NETWORK_ID}</code></div>
+    <p>实际操作时，管理员批准后网络才会显示「已连接」。</p>
+    ${button('模拟管理员批准入网','network-approved')}`],
+  'network-approved': [0, 'XT盒子 → 网络管理', () => `
+    <h3>公司网络已连接</h3><div class="notice good" role="status">已连接 · <code>${NETWORK_ID}</code></div>
+    <p>回到「应用中心」，打开 XT项目管理用户端。</p>${button('打开 XT项目管理用户端','client')}`],
+  client: [1, 'XT项目管理 · 用户端', () => `
+    <h3>XT项目管理用户端已打开</h3><p>点击右上角「连接设置」。</p>${button('连接设置','connect')}`],
+  connect: [1, 'XT项目管理 → 连接设置', (found) => `
+    <h3>连接储存端</h3><p>可以自动查找，也可以输入储存端 IP 并点击「连接」。</p>
+    ${button('自动查找','discover',false)}
+    ${found ? `<div class="result"><p role="status">找到 1 台储存端</p><button class="btn" type="button" data-action="authorize"><span>示例储存端</span> <code>${SERVER_IP}:${PORT}</code></button></div>` : ''}
+    <form id="connect-form">
+      <div class="form-row">
+        <label class="field wide">储存端 IP<input id="server-ip" placeholder="${SERVER_IP}" autocomplete="off" spellcheck="false" aria-describedby="connect-status"></label>
+        <label class="field port">端口<input id="server-port" inputmode="numeric" value="${PORT}" maxlength="5"></label>
+        <button class="btn primary" type="submit">连接</button>
+      </div>
+      <div class="form-status" id="connect-status" role="status"></div>
+    </form>`],
+  authorize: [1, 'XT项目管理 → 连接设置', () => `
+    <h3>已连接到 示例储存端</h3><div class="notice" role="status">等待资料访问授权</div>
+    <p>实际操作时，联系管理员，报上注册姓名，请管理员批准这台电脑访问资料。</p>
+    ${button('模拟管理员批准访问','approved')}`],
+  approved: [1, 'XT项目管理 → 连接设置', () => `
+    <h3>资料访问已授权</h3><div class="notice good" role="status">可以访问公司资料</div>
+    ${button('← 返回文件','loading')}`],
+  loading: [2, 'XT项目管理 → 文件页', () => `
+    <h3>正在准备公司资料</h3><p role="status">实际操作时请等待约 30 秒。演示会在约 2 秒后继续。</p>`],
+  files: [2, 'XT项目管理 → 文件页', () => `
+    <h3>共享文件夹</h3><p>可以在用户端查看公司资料，也可以从 Windows 的「此电脑」打开。</p>
+    <div class="actions">${button('公司资料','preview',false)} ${button('此电脑','explorer')}</div>`],
+  preview: [2, 'XT项目管理 → 公司资料', () => `
+    <h3>公司资料</h3><div class="result"><p>📁 项目文件（示例）</p><p>📄 项目进度表.xlsx（示例）</p></div>
+    <div class="actions">${button('此电脑','explorer')} ${button('返回文件页','files',false)}</div>`],
+  explorer: [2, 'Windows → 此电脑', () => `
+    <h3>此电脑</h3><p>点击下方文件夹，练习打开公司资料。</p>
+    ${button('📁 XT-公司资料','complete')}`],
+  complete: [3, 'Windows → 此电脑 → XT-公司资料', () => `
+    <h3>已打开 XT-公司资料</h3><p role="status">演示完成。实际操作时，在 Windows「此电脑」里双击此文件夹即可查看资料。</p>
+    ${button('重新开始','network',false)}`],
+};
+let loadTimer;
+
+function render(name, found = false, focus = true) {
+  window.clearTimeout(loadTimer);
+  const [number, location, content] = scenes[name];
+  locationLabel.textContent = location;
+  indicators.forEach((item, i) => {
+    if (i === number) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+    item.toggleAttribute('data-done', i < number);
+  });
+  stage.innerHTML = content(found);
+
+  if (focus) {
+    const target = stage.querySelector(found ? '.result button' : 'h3');
+    if (target.tagName === 'H3') target.tabIndex = -1;
+    target.focus({preventScroll:true});
+  }
+  if (name === 'loading') loadTimer = window.setTimeout(() => render('files'), 2000);
+}
+stage.addEventListener('click', event => {
+  const control = event.target.closest('[data-action]');
+  if (!control) return;
+  const action = control.dataset.action;
+  if (action === 'fill-id') {
+    const input = document.getElementById('network-id');
+    input.value = NETWORK_ID;
+    input.focus();
+    document.getElementById('join-status').textContent = '';
+    return;
+  }
+  if (action === 'discover') {
+    const ip = document.getElementById('server-ip').value;
+    const port = document.getElementById('server-port').value;
+    render('connect', true);
+    document.getElementById('server-ip').value = ip;
+    document.getElementById('server-port').value = port;
+    return;
+  }
+  render(action);
+});
+stage.addEventListener('submit', event => {
+  event.preventDefault();
+  if (event.target.id === 'join-form') {
+    if (document.getElementById('network-id').value.trim().toLowerCase() === NETWORK_ID) render('waiting');
+    else document.getElementById('join-status').textContent = '请填入本教程提供的网络 ID。';
+  }
+  if (event.target.id === 'connect-form') {
+    const ip = document.getElementById('server-ip').value.trim();
+    const port = document.getElementById('server-port').value.trim();
+    if (ip === SERVER_IP && port === PORT) render('authorize');
+    else document.getElementById('connect-status').textContent = `请确认储存端 IP 是 ${SERVER_IP}，端口是 ${PORT}。`;
+  }
+});
+reset.addEventListener('click', () => render('network'));
+render('network', false, false);
+
+const copyState = document.getElementById('copy-state');
+let copyButton;
+let copyTimer;
+function legacyCopy(value) {
+  const field = document.createElement('textarea');
+  field.value = value;
+  Object.assign(field.style, {position:'fixed', left:'0', top:'0', opacity:'0', pointerEvents:'none'});
+  field.setAttribute('readonly', '');
+  document.body.append(field);
+  field.select();
+  field.setSelectionRange(0, value.length);
+  try { return document.execCommand('copy'); }
+  finally { field.remove(); }
+}
+async function copyId(event) {
+  const trigger = event.currentTarget;
+  let copied = false;
+  try {
+    if (boxRuntime?.ClipboardSetText) {
+      copied = await boxRuntime.ClipboardSetText(NETWORK_ID);
+    } else if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(NETWORK_ID);
+      copied = true;
+    } else copied = legacyCopy(NETWORK_ID);
+  } catch {
+    try { copied = legacyCopy(NETWORK_ID); }
+    catch { copied = false; }
+  }
+
+  window.clearTimeout(copyTimer);
+  if (copyButton) copyButton.textContent = '复制网络 ID';
+  copyButton = trigger;
+  trigger.textContent = copied ? '已复制 ✓' : '请手动复制';
+  trigger.focus({preventScroll:true});
+  copyState.textContent = copied ? '网络 ID 已复制，可以粘贴到 XT盒子。' : '请手动复制已选中的网络 ID。';
+  if (!copied) {
+    const range = document.createRange();
+    range.selectNodeContents(trigger.parentElement.querySelector('code'));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  copyTimer = window.setTimeout(() => {
+    trigger.textContent = '复制网络 ID';
+    copyState.textContent = '';
+  }, 4500);
+}
+document.querySelectorAll('[data-copy-id]').forEach(control => control.addEventListener('click', copyId));
+
+const dialog = document.getElementById('shot-dialog');
+const dialogTitle = document.getElementById('dialog-title');
+const originalDialogImage = document.getElementById('dialog-image');
+let dialogImage = originalDialogImage;
+document.querySelectorAll('.shot button').forEach(control => {
+  control.addEventListener('click', () => {
+    dialogTitle.textContent = control.parentElement.querySelector('figcaption').textContent;
+    const screenshot = control.firstElementChild.cloneNode(true);
+    if (screenshot.classList.contains('crop')) {
+      const [width, height] = screenshot.style.aspectRatio.split('/').map(Number);
+      screenshot.style.width = `min(100%, ${68 * width / height}vh)`;
+      screenshot.style.margin = 'auto';
+    }
+    dialogImage.replaceWith(screenshot);
+    dialogImage = screenshot;
+    dialog.showModal();
+  });
+});
+</script>
+</body>
+</html>

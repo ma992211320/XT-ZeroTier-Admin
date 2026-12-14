@@ -35,7 +35,7 @@ v['info']['0804'].update(FileVersion=ver,ProductVersion=ver)
 p.write_text(json.dumps(r,ensure_ascii=False))
 PY
 cd "$STAGE"
-"$GO_BIN" test ./internal/meshagent ./internal/update ./internal/meshroute ./internal/meshrule ./internal/meshguard ./internal/meshdns ./internal/meshaudit ./internal/unlock ./internal/meshpreflight ./internal/meshbrowsercheck ./internal/meshcorecheck ./internal/meshtunaddr ./internal/meshtimezone ./internal/meshclash ./internal/meshcontrol
+"$GO_BIN" test ./internal/meshagent ./internal/update ./internal/meshroute ./internal/meshtransport ./internal/meshrule ./internal/meshguard ./internal/meshdns ./internal/meshaudit ./internal/unlock ./internal/meshpreflight ./internal/meshbrowsercheck ./internal/meshcorecheck ./internal/meshtunaddr ./internal/meshtimezone ./internal/meshclash ./internal/meshcontrol ./internal/meshtraffic
 node cmd/meshhelper/frontend/application-policy.test.js
 node cmd/meshhelper/frontend/preflight.test.js
 node cmd/meshhelper/frontend/timezone.test.js
@@ -43,7 +43,7 @@ node cmd/meshhelper/frontend/dns-policy.test.js
 node cmd/meshhelper/frontend/clash-coordination.test.js
 node internal/meshbrowsercheck/page.test.js
 (cd cmd/meshhelper && "$WINRES_BIN" make --arch amd64 --product-version "$NUMVER" --file-version "$FILEVER")
-GOOS=windows GOARCH=amd64 "$GO_BIN" build -tags desktop,production -ldflags="-w -s -H windowsgui -X main.AppVersion=$VER" -o "$ROOT/bin/XTMeshHelper.exe" ./cmd/meshhelper
+GOOS=windows GOARCH=amd64 "$GO_BIN" build -tags desktop,production -ldflags="-w -s -H windowsgui -X pinming-remote/internal/meshdesk.AppVersion=$VER" -o "$ROOT/bin/XTMeshHelper.exe" ./cmd/meshhelper
 
 # 使用候选入口冻结并记录摘要的规则快照，不直接打包动态镜像。
 RULES="${XT_RULES_DIR:?}"

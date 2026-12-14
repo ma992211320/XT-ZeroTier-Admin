@@ -102,6 +102,17 @@ func (d *daemonState) loop(ctx context.Context) {
 	}
 }
 
+const maxReportedError = 300
+
+// clipText 按字符截断文本，超出部分以省略号结尾。
+func clipText(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
+}
+
 func (d *daemonState) step() {
 	before := d.snapshot()
 	s := macState{Version: AppVersion, LoggedIn: d.account.Token != "", Email: d.account.Email, Username: d.account.Username, Rules: d.settings, ZT: queryZT()}
@@ -131,7 +142,10 @@ func (d *daemonState) step() {
 	for _, n := range s.ZT.Networks {
 		nets = append(nets, n.ID)
 	}
-	status, _ := json.Marshal(before.Status)
+	// 上报给网站的状态只带截短后的错误摘要，防止错误文本在请求地址中逐轮累积。
+	report := before.Status
+	report.Error = clipText(report.Error, maxReportedError)
+	status, _ := json.Marshal(report)
 	host, _ := os.Hostname()
 	cfg, e := d.api.FetchConfig(d.account.Token, s.ZT.Node, nets, url.Values{"host": {host}, "status": {string(status)}})
 	if e != nil {
@@ -186,6 +200,15 @@ func (d *daemonState) step() {
 		return
 	}
 	d.fails = 0
+	if yield, detail := clashStandDown(); yield {
+		if e := d.core.stop(); e != nil {
+			fail(e)
+			return
+		}
+		s.Status = meshagent.Status{Mode: "clash", Label: "Clash Verge", Error: detail, UpdatedAt: stamp}
+		_ = d.api.Report(d.account.Token, s.ZT.Node, target.NetworkID, false, detail)
+		return
+	}
 	rules := d.settings
 	if target.Mode != "" {
 		rules = meshrule.Settings{Mode: target.Mode, Items: target.Items}

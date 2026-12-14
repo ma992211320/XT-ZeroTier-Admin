@@ -138,9 +138,15 @@ func TestLegacyProxyCoreConfiguration(t *testing.T) {
 	if dns["listen"] != "" {
 		t.Fatal("compatibility proxy must not expose a DNS listener")
 	}
-	for _, ns := range dns["nameserver"].([]any) {
-		if !strings.HasSuffix(ns.(string), "#出口") {
-			t.Fatal("DNS does not follow exit")
+	for _, field := range []string{"default-nameserver", "nameserver"} {
+		resolvers, ok := dns[field].([]any)
+		if !ok || len(resolvers) != 2 {
+			t.Fatalf("unexpected DNS upstreams for %s: %v", field, dns[field])
+		}
+		for _, ns := range resolvers {
+			if ns != "https://1.1.1.1/dns-query#出口" && ns != "https://8.8.8.8/dns-query#出口" {
+				t.Fatalf("unencrypted or unbound DNS upstream in %s: %v", field, ns)
+			}
 		}
 	}
 

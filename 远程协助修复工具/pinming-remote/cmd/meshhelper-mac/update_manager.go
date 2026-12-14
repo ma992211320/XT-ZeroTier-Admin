@@ -167,7 +167,10 @@ func (m *updateManager) perform() error {
 	if e != nil {
 		return e
 	}
-	apps, e := userAppsDir()
+	if executable, e := updateExecutable(app, r.Version); e != nil || executable != "XTLauncher" {
+		return errors.New("正式更新包缺少 XTLauncher")
+	}
+	apps, e := runningAppsDir()
 	if e != nil {
 		return e
 	}

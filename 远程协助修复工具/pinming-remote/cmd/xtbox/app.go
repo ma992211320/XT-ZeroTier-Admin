@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"pinming-remote/internal/boxsso"
+	"pinming-remote/internal/meshdesk"
 )
 
 // App 绑定给前端的方法。返回 string 的方法：空串表示成功，否则是给用户看的错误。
@@ -71,28 +73,37 @@ func (a *App) Login(email, password string) string {
 	if err := call("POST", "/api/desktop/login", "", body, &r); err != nil {
 		return err.Error()
 	}
-	if err := boxsso.SaveBoxToken(r.Token); err != nil {
+	a.mu.Lock()
+	err := boxsso.SaveBoxToken(r.Token)
+	if err != nil {
+		a.mu.Unlock()
 		return "登录成功，但保存登录状态失败：" + err.Error()
 	}
-	a.mu.Lock()
 	a.token = r.Token
 	a.mu.Unlock()
+	go meshdesk.StartBoxWatch()
 	return ""
 }
 
-// Logout 只退出盒子；用盒子登录过的其他软件各自保持登录。
+// Logout 退出盒子及内置组网。通过 SSO 登录的独立软件使用各自的令牌。
 func (a *App) Logout() {
-	if t := a.getToken(); t != "" {
+	t := a.getToken()
+	a.forget(t)
+	if t != "" {
 		_ = call("POST", "/api/desktop/logout", t, nil, nil)
 	}
-	a.forget()
 }
 
-func (a *App) forget() {
+func (a *App) forget(token string) {
 	a.mu.Lock()
+	if token == "" || a.token != token {
+		a.mu.Unlock()
+		return
+	}
+	boxsso.ClearBoxToken()
 	a.token = ""
 	a.mu.Unlock()
-	boxsso.ClearBoxToken()
+	go meshdesk.StartBoxWatch()
 }
 
 // Profile 个人中心：账号、余额、名下服务到期情况（/api/box/profile）。未登录返回 nil。
@@ -104,7 +115,7 @@ func (a *App) Profile() map[string]any {
 	var r map[string]any
 	if err := call("GET", "/api/box/profile", t, nil, &r); err != nil {
 		if isCode(err, "TOKEN_INVALID") {
-			a.forget()
+			a.forget(t)
 			return nil
 		}
 		return map[string]any{"error": err.Error()}
@@ -121,7 +132,7 @@ func (a *App) BuyMembership(tier, period string) string {
 	var r map[string]any
 	if err := call("POST", "/api/box/membership/buy", t, map[string]string{"tier": tier, "period": period}, &r); err != nil {
 		if isCode(err, "TOKEN_INVALID") {
-			a.forget()
+			a.forget(t)
 		}
 		return err.Error()
 	}
@@ -133,14 +144,20 @@ func (a *App) OpenWeb(next string) {
 	target := apiBase + "/login"
 	if next == "register" {
 		target = apiBase + "/register"
-	} else if t := a.getToken(); t != "" {
-		var r struct {
-			Path string `json:"path"`
+	} else {
+		next = websiteDestination(next)
+		if next != "" {
+			target = apiBase + next
 		}
-		if err := call("POST", "/api/desktop/web-ticket", t, nil, &r); err == nil && strings.HasPrefix(r.Path, "/") {
-			target = apiBase + r.Path
-			if next != "" {
-				target += "&next=" + url.QueryEscape(next)
+		if t := a.getToken(); t != "" {
+			var r struct {
+				Path string `json:"path"`
+			}
+			if err := call("POST", "/api/desktop/web-ticket", t, nil, &r); err == nil && strings.HasPrefix(r.Path, "/sso/web?ticket=") {
+				target = apiBase + r.Path
+				if next != "" {
+					target += "&next=" + url.QueryEscape(next)
+				}
 			}
 		}
 	}
@@ -166,13 +183,15 @@ func (a *App) Overview() Overview {
 	c, offline, err := fetchCatalog(token)
 	var o Overview
 	if err != nil && isCode(err, "TOKEN_INVALID") {
-		a.forget()
+		a.forget(token)
 		o.Message = "登录已过期，请重新登录"
 		token = ""
 		c, offline, err = fetchCatalog("")
 	}
 	if err != nil {
 		o.Message = err.Error()
+		o.Offline = true
+		o.LoggedIn = token != ""
 		return o
 	}
 	o.Offline = offline
@@ -253,9 +272,48 @@ func (a *App) SetChannel(key, channel string) {
 	if channel != "stable" && channel != "beta" {
 		return
 	}
-	st := loadSettings()
-	st.Channels[key] = channel
-	saveSettings(st)
+	_ = changeSettings(func(st *settings) { st.Channels[key] = channel })
+}
+
+func (a *App) InstallLocations() (installLocations, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return installLocations{}, err
+	}
+	return loadSettings().locations(filepath.Dir(exe)), nil
+}
+
+func (a *App) BrowseInstallLocation(current string) (string, error) {
+	opts := runtime.OpenDialogOptions{Title: "选择文件夹", CanCreateDirectories: true}
+	if info, err := os.Stat(current); err == nil && info.IsDir() {
+		opts.DefaultDirectory = current
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, opts)
+}
+
+func (a *App) SaveInstallLocations(downloadDir, installDir string) error {
+	downloadDir, err := normalizeLocation(downloadDir)
+	if err != nil {
+		return err
+	}
+	installDir, err = normalizeLocation(installDir)
+	if err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	defaults := (settings{}).locations(filepath.Dir(exe))
+	if strings.EqualFold(downloadDir, defaults.DownloadDir) {
+		downloadDir = ""
+	}
+	if strings.EqualFold(installDir, defaults.InstallDir) {
+		installDir = ""
+	}
+	return changeSettings(func(st *settings) {
+		st.DownloadDir, st.InstallDir = downloadDir, installDir
+	})
 }
 
 func (a *App) app(key string) (catalogApp, error) {
@@ -338,7 +396,7 @@ func (a *App) Install(key string) string {
 	if p == nil {
 		return "暂无安装包"
 	}
-	return a.installPkg(app, p)
+	return a.installPkg(app, p, v.Channel)
 }
 
 // InstallVersion 装所选渠道的某个历史版本（网站下载目录里还留着的那几版），可以用来退回旧版。
@@ -365,16 +423,21 @@ func (a *App) InstallVersion(key, version string) string {
 	if p == nil {
 		return "这个版本已经不提供下载了"
 	}
-	return a.installPkg(app, p)
+	return a.installPkg(app, p, v.Channel)
 }
 
 // installPkg 下载（校验 sha256）→ 排队 → 弹一次 UAC 静默安装。调用方已 claim 并负责 setBusy 清理。
-func (a *App) installPkg(app catalogApp, p *pkgInfo) string {
+func (a *App) installPkg(app catalogApp, p *pkgInfo, channel string) string {
 	key := app.Key
-	path, err := download(a.getToken(), app, p, func(done, total int64) { a.emit(key, "download", done, total) })
+	dirs, err := a.InstallLocations()
+	if err != nil {
+		return "无法确定盒子目录：" + err.Error()
+	}
+	token := a.getToken()
+	path, err := download(dirs.DownloadDir, token, app, p, func(done, total int64) { a.emit(key, "download", done, total) })
 	if err != nil {
 		if isCode(err, "TOKEN_INVALID") {
-			a.forget()
+			a.forget(token)
 		}
 		return err.Error()
 	}
@@ -383,7 +446,9 @@ func (a *App) installPkg(app catalogApp, p *pkgInfo) string {
 	defer a.opMu.Unlock()
 	a.setBusy(key, "install")
 	a.emit(key, "install", 0, 0)
-	if err := runAdmin("box-install", []string{path, app.Kind, app.InstallArgs}, 25*time.Minute); err != nil {
+	regKey, regName := app.regFor(channel)
+	target := appInstallDir(dirs.InstallDir, app, channel, findInstalled(regKey, regName))
+	if err := runAdmin("box-install", []string{path, app.Kind, app.InstallArgs, target, p.SHA256}, 25*time.Minute); err != nil {
 		return "安装" + app.Name + "没有成功：" + err.Error()
 	}
 	return ""
@@ -446,18 +511,16 @@ func (a *App) RemoveOld(key string) string {
 	if msg := a.uninstallChannel(app, d.OldChannel); msg != "" {
 		return msg
 	}
-	st := loadSettings()
-	st.Channels[key] = d.NewChannel
-	delete(st.DupKept, key)
-	saveSettings(st)
+	_ = changeSettings(func(st *settings) {
+		st.Channels[key] = d.NewChannel
+		delete(st.DupKept, key)
+	})
 	return ""
 }
 
 // KeepBoth 两个版本都保留：同样的版本组合不再提示（任一份升级后会再问）。
 func (a *App) KeepBoth(key, sig string) {
-	st := loadSettings()
-	st.DupKept[key] = sig
-	saveSettings(st)
+	_ = changeSettings(func(st *settings) { st.DupKept[key] = sig })
 }
 
 // Open 打开已安装的软件。

@@ -30,6 +30,7 @@ func legacyConfig(dev, secret string) ([]byte, error) {
 	if dev == "" || secret == "" {
 		return nil, fmt.Errorf("兼容代理缺少出口网卡或管理密钥")
 	}
+	exitDNS := []string{"https://1.1.1.1/dns-query#出口", "https://8.8.8.8/dns-query#出口"}
 	return json.MarshalIndent(map[string]any{
 		"mixed-port": 7890, "bind-address": "127.0.0.1", "allow-lan": false,
 		"mode": "rule", "log-level": "warning", "ipv6": false,
@@ -37,8 +38,8 @@ func legacyConfig(dev, secret string) ([]byte, error) {
 		"tun": map[string]any{"enable": false},
 		"dns": map[string]any{
 			"enable": true, "listen": "", "ipv6": false, "enhanced-mode": "redir-host",
-			"default-nameserver": []string{"1.1.1.1", "8.8.8.8"},
-			"nameserver":         []string{"https://1.1.1.1/dns-query#出口", "https://8.8.8.8/dns-query#出口"},
+			"default-nameserver": exitDNS,
+			"nameserver":         exitDNS,
 		},
 		"proxies": []map[string]any{{"name": "出口", "type": "direct", "udp": true, "interface-name": dev}},
 		"rules":   []string{"MATCH,出口"},

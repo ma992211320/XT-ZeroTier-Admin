@@ -13,6 +13,15 @@ type ApplicationPolicy struct {
 	Paths []string `json:"paths"`
 }
 
+func ProtectsClaude(apps []ApplicationPolicy) bool {
+	for _, app := range apps {
+		if app.ID == "claude" {
+			return true
+		}
+	}
+	return false
+}
+
 // Versioned, deliberately narrow templates; third-party telemetry is not matched
 // by global keywords. Paths cover additional endpoints used by these executables.
 const ApplicationRuleVersion = 1

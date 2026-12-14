@@ -4,7 +4,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const api = () => window.go.main.App;
+const api = () => window.go.meshdesk.App;
 
 let busy = false;
 let toastTimer = null;
@@ -125,14 +125,25 @@ function latText(ms) {
   return ms < 0 ? "不通" : ms + " ms";
 }
 
-/* 可选的出口：本机所在、能替本机选择的网络里的全部出口 */
+/* 同一节点在不同网络上的地址作为同一出口的主备线路。 */
 function exitChoices(o) {
-  const list = [];
-  (o.networks || []).forEach((n) => {
-    if (n.is_exit) return;
-    n.exits.forEach((e) => list.push({ net: n, exit: e }));
+  const groups = new Map();
+  for (const net of o.networks || []) {
+    if (net.is_exit) continue;
+    for (const exit of net.exits || []) {
+      const key = exit.exit_member || `${net.network_id}|${exit.id}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ net, exit });
+    }
+  }
+  return [...groups.values()].map((lines) => {
+    const chosen = lines.find(({ net, exit }) => !net.chosen_fallback && net.chosen_exit_id === exit.id)
+      || lines.find(({ net, exit }) => net.chosen_exit_id === exit.id);
+    const primary = (chosen?.net.can_choose && chosen) || lines.find(({ net }) => net.can_choose) || chosen || lines[0];
+    const active = o.status?.active && lines.find(({ net, exit }) => o.status.networkId === net.network_id && o.status.gateway === exit.gateway);
+    const reachable = lines.find(({ exit }) => latency[exit.gateway] >= 0);
+    return { primary, chosen, lines, display: active || reachable || primary };
   });
-  return list;
 }
 
 function renderPick(o) {
@@ -141,25 +152,21 @@ function renderPick(o) {
   box.hidden = choices.length === 0;
   if (!choices.length) return;
   const sel = $("exitSelect");
-  const chosenNet = (o.networks || []).find((n) => n.chosen_exit_id > 0);
-  const multiNet = new Set(choices.map((c) => c.net.network_id)).size > 1;
-  const canChoose = choices.some((c) => c.net.can_choose);
+  const canChoose = choices.some((c) => c.primary.net.can_choose);
   let html = `<option value="">不走出口（直连）</option>`;
-  choices.forEach((c) => {
-    const ms = latency[c.exit.gateway];
-    const name = (multiNet ? c.net.name + " · " : "") + c.exit.label;
-    const tail = (c.exit.ready ? "" : "（未就绪）") + " · " + latText(ms);
-    const selected = chosenNet && chosenNet.network_id === c.net.network_id && chosenNet.chosen_exit_id === c.exit.id;
-    html += `<option value="${esc(c.net.network_id)}|${c.exit.id}"${selected ? " selected" : ""}${c.net.can_choose ? "" : " disabled"}>${esc(name + tail)}</option>`;
+  choices.forEach(({ primary: { net, exit }, lines, chosen, display }) => {
+    const ms = latency[display.exit.gateway];
+    const tail = (lines.some(({ exit }) => exit.ready) ? "" : "（未就绪）") + " · " + latText(ms);
+    html += `<option value="${esc(net.network_id)}|${exit.id}"${chosen ? " selected" : ""}${net.can_choose ? "" : " disabled"}>${esc(exit.label + tail)}</option>`;
   });
   if (sel.dataset.html !== html) { sel.innerHTML = html; sel.dataset.html = html; }
   sel.disabled = busy || !canChoose;
   sel.title = canChoose ? "" : "只有网络管理员能修改，请联系管理员在网站上设置";
-  const cur = chosenNet && choices.find((c) => c.net.network_id === chosenNet.network_id && c.exit.id === chosenNet.chosen_exit_id);
+  const cur = choices.find((c) => c.chosen);
   const lat = $("exitLat");
   lat.hidden = !cur;
   if (cur) {
-    const ms = latency[cur.exit.gateway];
+    const ms = latency[cur.display.exit.gateway];
     lat.textContent = "延迟 " + latText(ms);
     lat.className = "lat " + latClass(ms);
   }
@@ -168,7 +175,7 @@ function renderPick(o) {
 async function measureLatency(force) {
   if (!lastOverview || (!force && Date.now() - pingAt < 10000)) return;
   pingAt = Date.now();
-  const gws = exitChoices(lastOverview).map((c) => c.exit.gateway).filter(Boolean);
+  const gws = [...new Set(exitChoices(lastOverview).flatMap((c) => c.lines.map(({ exit }) => exit.gateway)).filter(Boolean))];
   if (!gws.length) return;
   try {
     latency = Object.assign(latency, await api().Latency(gws));
@@ -178,14 +185,12 @@ async function measureLatency(force) {
 
 async function onPick() {
   const v = $("exitSelect").value;
-  const chosenNet = (lastOverview.networks || []).find((n) => n.chosen_exit_id > 0);
   if (!v) {
-    if (chosenNet) await choose(chosenNet.network_id, 0);
+    const selected = exitChoices(lastOverview).find((c) => c.chosen);
+    if (selected) await choose(selected.primary.net.network_id, 0);
     return;
   }
   const [net, id] = v.split("|");
-  // 换到另一个网络的出口：先把原网络改回直连，同一时间只走一个出口
-  if (chosenNet && chosenNet.network_id !== net) await api().Choose(chosenNet.network_id, 0);
   await choose(net, parseInt(id, 10));
 }
 
@@ -223,6 +228,11 @@ function renderExit(o, localOnly = false) {
   syncSpeed(!!st.active);
   window.meshUI.summary("overviewMode", st.active ? ({clash:"Clash Verge 负责", "global-dns":"全局 + DNS", apps:"应用优先", smart:"智能分流", list:"指定网站", global:"全局"}[st.mode] || "已连接") : "出口未连接", st.active ? "" : "warn");
   if(st.mode === "handoff"){pill("exitPill","正在验证接手","warn");box.innerHTML=`<dt>当前</dt><dd class="big">正在切换到 XT</dd><dt>状态</dt><dd>${esc(st.error || "等待出口验证")}</dd>`;return;}
+  if (st.mode === "exit-pending") {
+    pill("exitPill", "正在生效", "warn");
+    box.innerHTML = `<dt>已选择</dt><dd class="big">${esc(st.label)}</dd><dt>状态</dt><dd class="muted">${esc(st.error)}</dd>`;
+    return;
+  }
   if (st.active) {
     pill("exitPill", st.mode === "clash" ? "Clash Verge 优先" : st.mode === "global-dns" ? "全局（DNS 保护）" : st.mode === "apps" ? "应用出口保护" : st.mode === "smart" ? "智能分流" : st.mode === "list" ? "指定网站" : "走出口", "ok");
     box.innerHTML = `<dt>出口</dt><dd class="big ok">${esc(st.label)}</dd>` +
@@ -387,7 +397,7 @@ async function refreshLive() {
     if (applyStarted && applyStarted === progressStarted) {
       const progress = $("applyProgress");
       const seconds = Math.max(0, Math.floor((Date.now() - applyStarted) / 1000));
-      const checked = live.requested && live.requested === live.processed;
+      const checked = live.requested && live.requested === live.processed && live.status?.mode !== "exit-pending";
       progress.hidden = false;
       progress.dataset.state = checked ? (live.status?.error ? "error" : "done") : "working";
       progress.textContent = checked

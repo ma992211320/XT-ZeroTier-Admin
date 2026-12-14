@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"time"
 
@@ -51,17 +52,23 @@ func (a *App) scanCloudRetain(id string, on *bool) (ScanCloudView, error) {
 		// an authenticated read or an explicit disable confirms the actual setting.
 		return ScanCloudView{}, err
 	}
+	a.detailScopes.remember("scan", a.bs.Root, st.Enabled, st.Shares, st.Active)
 	if on != nil && !*on {
 		_ = os.Remove(scanCloudFilePath(a.bs.Root, id, "enabled"))
 		_ = os.Remove(scanCloudFilePath(a.bs.Root, id, "status"))
 		_ = os.Remove(scanCloudFilePath(a.bs.Root, id, "manifest"))
+		_ = os.Remove(scanCloudFilePath(a.bs.Root, id, "pending"))
+		_ = os.Remove(scanCloudFilePath(a.bs.Root, id, "schedule"))
+		if err := forgetScanDetails(ctx, a.bs.Root, id); err != nil {
+			log.Printf("无法清除已关闭共享的同步明细（%s）：%v", id, err)
+		}
 	}
 	v := ScanCloudView{ScanRetainState: st, Progress: map[string]ScanCloudProgress{}}
 	if len(st.Shares) > 0 {
 		v.ServiceState = serviceState()
 	}
 	for _, id := range st.Shares {
-		v.Progress[id] = readScanCloudProgress(a.bs.Root, id, st.Active[id] != "")
+		v.Progress[id] = readScanCloudProgress(a.bs.Root, id, st.Active[id])
 	}
 	// Reconcile guard files after an interrupted enable or a remote disable.
 	if on == nil {
@@ -88,10 +95,10 @@ func (a *App) scanCloudRetain(id string, on *bool) (ScanCloudView, error) {
 }
 
 // A local progress file describes the worker. Only the website can confirm publication.
-func readScanCloudProgress(root, id string, published bool) ScanCloudProgress {
+func readScanCloudProgress(root, id, active string) ScanCloudProgress {
 	var progress ScanCloudProgress
 	err := readScanJSON(scanCloudFilePath(root, id, "status"), &progress)
-	if err == nil && (progress.State != "ready" || published) {
+	if err == nil && (progress.State != "ready" || (active != "" && progress.Snapshot == active)) {
 		return progress
 	}
 	if err != nil && !os.IsNotExist(err) {

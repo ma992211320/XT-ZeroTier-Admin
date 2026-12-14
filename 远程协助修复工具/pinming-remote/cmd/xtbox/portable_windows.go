@@ -242,9 +242,7 @@ func (a *App) RemovePortable(key string) string {
 			left = append(left, f)
 		}
 	}
-	st := loadSettings()
-	delete(st.PortableKept, key)
-	saveSettings(st)
+	_ = changeSettings(func(st *settings) { delete(st.PortableKept, key) })
 	if running > 0 {
 		_ = openPath(exe)
 	}
@@ -256,7 +254,5 @@ func (a *App) RemovePortable(key string) string {
 
 // KeepPortable 保留绿色版：同一路径不再提示。
 func (a *App) KeepPortable(key, sig string) {
-	st := loadSettings()
-	st.PortableKept[key] = sig
-	saveSettings(st)
+	_ = changeSettings(func(st *settings) { st.PortableKept[key] = sig })
 }

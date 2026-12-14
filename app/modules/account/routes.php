@@ -28,7 +28,7 @@ return [
     '/login/post' => [
         'controller' => 'AuthController',
         'action' => 'loginPost',
-        'method' => 'POST'
+        'method' => ['GET', 'POST']
     ],
     '/register' => [
         'controller' => 'AuthController',

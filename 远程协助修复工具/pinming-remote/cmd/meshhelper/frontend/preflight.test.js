@@ -21,7 +21,7 @@ const api = {
   OpenEnvironmentSettings:async()=>''
 };
 vm.runInNewContext(fs.readFileSync(__dirname+'/dist/application-policy.js','utf8'),{
-  window:{go:{main:{App:api}},addEventListener:(_,fn)=>{load=fn;}},
+  window:{go:{meshdesk:{App:api}},addEventListener:(_,fn)=>{load=fn;}},
   document:{getElementById:el,createElement:()=>({children:[],setAttribute(){},appendChild(child){this.children.push(child);}})}, setInterval:fn=>{refresh=fn;}, Date, String
 });
 (async()=>{

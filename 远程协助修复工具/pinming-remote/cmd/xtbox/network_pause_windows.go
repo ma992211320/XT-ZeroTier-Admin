@@ -5,7 +5,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"golang.org/x/sys/windows"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,7 +12,11 @@ import (
 	"strings"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
+
+var interfaceNameFromLUID = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("ConvertInterfaceLuidToNameW")
 
 func zeroTierAdapters() []networkAdapter {
 	var table *windows.MibIfTable2
@@ -29,7 +32,16 @@ func zeroTierAdapters() []networkAdapter {
 		if r.PhysicalAddressLength != 6 || !strings.Contains(strings.ToLower(windows.UTF16ToString(r.Description[:])), "zerotier") {
 			continue
 		}
-		out = append(out, networkAdapter{mac: net.HardwareAddr(r.PhysicalAddress[:6]).String(), guid: r.InterfaceGuid.String(), disabled: r.AdminStatus == 2})
+		// The native interface name matches ZeroTier's portDeviceName.
+		var native [windows.IF_MAX_STRING_SIZE + 1]uint16
+		name := ""
+		if code, _, _ := interfaceNameFromLUID.Call(uintptr(unsafe.Pointer(&r.InterfaceLuid)), uintptr(unsafe.Pointer(&native[0])), uintptr(len(native))); code == 0 {
+			name = windows.UTF16ToString(native[:])
+		}
+		out = append(out, networkAdapter{
+			mac: net.HardwareAddr(r.PhysicalAddress[:6]).String(), guid: r.InterfaceGuid.String(),
+			deviceName: name, index: r.InterfaceIndex, disabled: r.AdminStatus == 2,
+		})
 	}
 	return out
 }
@@ -52,22 +64,22 @@ func pauseNetworkAdmin(args []string) error {
 	if len(args) != 2 || !validNetworkID(args[0]) || (args[1] != "pause" && args[1] != "resume") {
 		return errors.New("网络操作参数无效")
 	}
-	// Resolve the network's MAC from ZeroTier, then require exactly one ZeroTier adapter.
+	// Resolve the network's MAC and native interface name from ZeroTier.
 	items, err := parseNetworks(winsys.RunZeroTierCli("-j", "listnetworks"))
 	if err != nil {
 		return err
 	}
-	mac := ""
+	var network networkItem
 	for _, n := range items {
 		if strings.EqualFold(n.ID, args[0]) {
-			mac = n.MAC
+			network = n
 			break
 		}
 	}
-	if !validNetworkMAC(mac) {
+	if !validNetworkMAC(network.MAC) {
 		return errors.New("未找到该网络的虚拟网卡，不会退出网络或改动其他网卡")
 	}
-	adapter, err := findNetworkAdapter(mac, zeroTierAdapters())
+	adapter, err := findNetworkAdapter(network.MAC, network.PortDeviceName, zeroTierAdapters())
 	if err != nil {
 		return err
 	}
@@ -80,7 +92,7 @@ func pauseNetworkAdmin(args []string) error {
 		verb = "Disable-NetAdapter"
 	}
 	// GUID and MAC are validated again in the elevated script; no user-provided name is executed.
-	script := fmt.Sprintf(`$ErrorActionPreference='Stop';$a=@(Get-NetAdapter -IncludeHidden | Where-Object {([guid]$_.InterfaceGuid) -eq [guid]'%s' -and $_.InterfaceDescription -like '*ZeroTier*' -and $_.MacAddress.Replace('-',':') -eq '%s'});if($a.Count -ne 1){throw 'ZeroTier adapter not uniquely found'};%s -InputObject $a[0] -Confirm:$false -ErrorAction Stop`, adapter.guid, strings.ToLower(mac), verb)
+	script := fmt.Sprintf(`$ErrorActionPreference='Stop';$a=@(Get-NetAdapter -IncludeHidden | Where-Object {([guid]$_.InterfaceGuid) -eq [guid]'%s' -and $_.InterfaceDescription -like '*ZeroTier*' -and $_.MacAddress.Replace('-',':') -eq '%s'});if($a.Count -ne 1){throw 'ZeroTier adapter not uniquely found'};%s -InputObject $a[0] -Confirm:$false -ErrorAction Stop`, adapter.guid, strings.ToLower(network.MAC), verb)
 	powershell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 	if _, err = winsys.RunHidden(40*time.Second, powershell, "-NoProfile", "-NonInteractive", "-Command", script); err != nil {
 		return errors.New("暂停/恢复失败，网络配置保留；请检查 Windows 虚拟网卡状态")

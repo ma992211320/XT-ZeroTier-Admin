@@ -26,7 +26,7 @@ import (
 //go:embed web/* assets/*
 var resources embed.FS
 
-var AppVersion = "0.1.2"
+var AppVersion = "0.1.3"
 
 const defaultHome = "/Library/Application Support/XTMeshMac"
 
@@ -141,6 +141,8 @@ func helperClient() *http.Client {
 	}}}
 }
 
+const maxHelperReply = 8 << 20
+
 func helperCall(method, path string, body io.Reader) ([]byte, error) {
 	r, e := http.NewRequest(method, "http://localhost"+path, body)
 	if e != nil {
@@ -154,9 +156,13 @@ func helperCall(method, path string, body io.Reader) ([]byte, error) {
 		return nil, errors.New("后台服务未启动，请点击「安装后台服务」并允许管理员权限")
 	}
 	defer res.Body.Close()
-	b, e := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	b, e := io.ReadAll(io.LimitReader(res.Body, maxHelperReply+1))
 	if e != nil {
 		return nil, e
+	}
+	if len(b) > maxHelperReply {
+		// 截断的 JSON 会让页面报解析错误并隐藏全部功能，明确报错优于静默截断。
+		return nil, errors.New("后台返回的数据过大，请重启后台服务")
 	}
 	if res.StatusCode != 200 {
 		return nil, fmt.Errorf("%s", strings.TrimSpace(string(b)))

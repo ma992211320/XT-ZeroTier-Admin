@@ -160,7 +160,7 @@ func (s *Storage) MirrorList(ctx context.Context, projectID string) ([]MirrorFil
 func (s *Storage) MirrorInit(ctx context.Context, in UploadReq) (*UploadPlan, error) {
 	var out UploadPlan
 	err := s.Call(ctx, "/api/desktop/software/pmcloud/mirror/init", s.with(map[string]any{
-		"op_id": in.OpID, "share_id": in.ShareID, "project_id": in.ProjectID, "category": in.Category,
+		"manifest_protocol": 1, "project_root_files": true, "op_id": in.OpID, "share_id": in.ShareID, "project_id": in.ProjectID, "category": in.Category,
 		"rel_dir": in.RelDir, "name": in.Name, "size": in.Size, "sha256": in.SHA256,
 	}), &out)
 	if err != nil {
@@ -171,13 +171,25 @@ func (s *Storage) MirrorInit(ctx context.Context, in UploadReq) (*UploadPlan, er
 
 // MirrorComplete 所有块传完后让网站合并。
 func (s *Storage) MirrorComplete(ctx context.Context, fileID int64) error {
-	return s.Call(ctx, "/api/desktop/software/pmcloud/mirror/complete", s.with(map[string]any{"file_id": fileID}), nil)
+	var confirm struct {
+		FileID int64  `json:"file_id"`
+		State  string `json:"state"`
+	}
+	if err := s.Call(ctx, "/api/desktop/software/pmcloud/mirror/complete", s.with(map[string]any{"file_id": fileID}), &confirm); err != nil {
+		return err
+	}
+	if confirm.FileID != fileID || confirm.State != "ready" {
+		return fmt.Errorf("云端尚未确认完成这个文件")
+	}
+	return nil
 }
 
 // RetainState 云端是否开通、哪些项目开着云端保留。
 type RetainState struct {
-	Enabled  bool     `json:"enabled"`
-	Projects []string `json:"retain_projects"`
+	Enabled    bool     `json:"enabled"`
+	Projects   []string `json:"retain_projects"`
+	Shares     []string `json:"retain_shares"`
+	Individual []string `json:"individual_projects"`
 }
 
 // Retain 查（on 为 nil）或开关某个项目的云端保留。
@@ -191,6 +203,13 @@ func (s *Storage) Retain(ctx context.Context, projectID string, on *bool) (*Reta
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ShareRetain applies the storage license's policy for present and future projects of a share.
+func (s *Storage) ShareRetain(ctx context.Context, shareID string, on bool) (*RetainState, error) {
+	var out RetainState
+	err := s.Call(ctx, "/api/desktop/software/pmcloud/retain", s.with(map[string]any{"share_id": shareID, "on": on}), &out)
+	return &out, err
 }
 
 // PlanView 储存端概览：云端容量、已用、扩容套餐和当前订阅。原样转给界面。

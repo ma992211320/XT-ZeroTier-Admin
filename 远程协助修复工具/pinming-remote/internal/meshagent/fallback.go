@@ -22,11 +22,15 @@ type RouteCache struct {
 	Networks  []string  `json:"networks"`
 }
 
-func cacheIdentity(token, node string, nets []string) RouteCache {
+func routeTokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func cacheIdentity(token, node string, nets []string) RouteCache {
 	networks := append([]string(nil), nets...)
 	sort.Strings(networks)
-	return RouteCache{TokenHash: hex.EncodeToString(sum[:]), Node: node, Networks: networks}
+	return RouteCache{TokenHash: routeTokenHash(token), Node: node, Networks: networks}
 }
 func (c RouteCache) Matches(token, node string, nets []string, now time.Time) bool {
 	identity := cacheIdentity(token, node, nets)

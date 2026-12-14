@@ -44,7 +44,7 @@ $navMoney = '¥' . number_format((float) $navBalance, 2);
     <link rel="icon" type="image/x-icon" href="/favicon.ico">
     <link rel="stylesheet" href="/design-system/icons/bootstrap-icons.css">
     <link rel="stylesheet" href="/design-system/user.css?v=20260920a">
-    <link rel="stylesheet" href="/design-system/user-v2.css?v=20261028a">
+    <link rel="stylesheet" href="/design-system/user-v2.css?v=20261209a">
     <?php echo $userExtraHead; ?>
 </head>
 <body>
@@ -58,5 +58,6 @@ $navMoney = '¥' . number_format((float) $navBalance, 2);
             <?php if ($userRole !== 'admin'): ?>
             <a href="/user/recharge-code" class="wallet"><b><?php echo $navMoney; ?></b><em>充值</em></a>
             <?php endif; ?>
+            <a href="/logout" class="u-logout">退出登录</a>
         </header>
         <main class="u-page" id="main">

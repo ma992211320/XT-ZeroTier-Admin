@@ -48,7 +48,7 @@
 
 `远程协助修复工具/pinming-remote/publish-beta.sh` 在临时目录生成 Windows 资源、编译主程序与原生安装器，成功后才发布测试包。版本从 `beta-version.txt` 读取，不自动覆盖正式源码版本号、图标资源和 bin 中正式 exe。
 
-- PHP 8.2：`php -n tests/assist_access_test.php`。使用隔离 SQLite 和假控制器，覆盖兑换、重复请求、跨账号绑定、旧手工授权保护、节点身份、同账号多节点隔离、网站管理员账号不继承豁免、节点身份修改、续费、过期、撤权失败重试、控制器失败后的恢复。不代替 MySQL 并发/锁实测。
+- PHP 8.2：`php -n tests/assist/assist_access_test.php`。使用隔离 SQLite 和假控制器，覆盖兑换、重复请求、跨账号绑定、旧手工授权保护、节点身份、同账号多节点隔离、网站管理员账号不继承豁免、节点身份修改、续费、过期、撤权失败重试、控制器失败后的恢复。不代替 MySQL 并发/锁实测。
 - Go：access、prodlock、pmnet、pminstall、inidoc 测试；更新版本比较测试；Windows amd64 交叉编译。
 - 原有全量 Go 测试含 Windows 专用依赖和本地 HTTP 监听，在当前 Linux 沙箱不能全部执行。
 - 安装器、DPAPI、UAC、首次安装 ZeroTier、真实品茗版本配置、关闭工具后到期撤权，需要 Windows 测试机验收。

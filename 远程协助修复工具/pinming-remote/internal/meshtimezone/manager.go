@@ -39,6 +39,7 @@ type Store interface {
 type Manager struct {
 	System Backend
 	Store  Store
+	Allow  func(State) bool
 }
 
 func ForCountry(country string) (State, string, error) {
@@ -52,6 +53,27 @@ func ForCountry(country string) (State, string, error) {
 	}
 	return State{}, "", fmt.Errorf("出口地区 %q 尚无明确时区映射，保留当前时区", country)
 }
+
+var usZones = map[string]string{
+	"America/Los_Angeles": "Pacific Standard Time",
+	"America/Denver":      "Mountain Standard Time",
+	"America/Phoenix":     "US Mountain Standard Time",
+	"America/Chicago":     "Central Standard Time",
+	"America/New_York":    "Eastern Standard Time",
+	"America/Anchorage":   "Alaskan Standard Time",
+	"Pacific/Honolulu":    "Hawaiian Standard Time",
+}
+
+func (o Observation) Target() (State, string, error) {
+	if o.Country == "US" {
+		if id, ok := usZones[o.IANA]; ok {
+			return State{ID: id}, o.IANA, nil
+		}
+		return State{}, "", fmt.Errorf("美国出口尚未取得支持的具体时区，保留当前时区")
+	}
+	return ForCountry(o.Country)
+}
+
 func allowedTarget(state State) bool {
 	for _, country := range []string{"KR", "JP", "SG"} {
 		expected, _, _ := ForCountry(country)
@@ -59,7 +81,18 @@ func allowedTarget(state State) bool {
 			return true
 		}
 	}
+	for _, id := range usZones {
+		if state == (State{ID: id}) {
+			return true
+		}
+	}
 	return false
+}
+func (m Manager) allowed(state State) bool {
+	if m.Allow != nil {
+		return m.Allow(state)
+	}
+	return allowedTarget(state)
 }
 func (m Manager) load() (Journal, error) {
 	j, err := m.Store.Load()
@@ -69,17 +102,17 @@ func (m Manager) load() (Journal, error) {
 	if err != nil {
 		return j, err
 	}
-	if j.Version != 1 || !j.Original.Valid() || (j.Managed.ID != "" && !allowedTarget(j.Managed)) || (j.Pending != nil && !j.Pending.Valid()) || (j.Restoring && !j.RestoreFrom.Valid()) {
+	if j.Version != 1 || !j.Original.Valid() || (j.Managed.ID != "" && !m.allowed(j.Managed)) || (j.Pending != nil && !j.Pending.Valid()) || (j.Restoring && !j.RestoreFrom.Valid()) {
 		return j, fmt.Errorf("时区恢复记录无效，未修改系统")
 	}
-	if j.Pending != nil && !allowedTarget(*j.Pending) && (!j.Restoring || *j.Pending != j.Original) {
+	if j.Pending != nil && !m.allowed(*j.Pending) && (!j.Restoring || *j.Pending != j.Original) {
 		return j, fmt.Errorf("时区恢复记录包含非允许目标")
 	}
 	return j, nil
 }
 
 func (m Manager) Ensure(target State) error {
-	if !allowedTarget(target) {
+	if !m.allowed(target) {
 		return fmt.Errorf("不支持的自动时区目标")
 	}
 	j, err := m.load()

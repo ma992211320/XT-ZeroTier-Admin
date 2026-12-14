@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"pinming-projects/internal/cloudio"
 	"sort"
 	"sync"
 	"time"
@@ -20,9 +21,6 @@ import (
 	"pinming-projects/internal/store"
 )
 
-type scanCloudWorker struct {
-	checked map[string]time.Time
-}
 type scanCloudFile struct {
 	Path    string
 	Change  string `json:",omitempty"`
@@ -37,11 +35,12 @@ type scanCloudManifest struct {
 	Entries  []scanCloudFile
 }
 type ScanCloudProgress struct {
-	State   string    `json:"state"`
-	Count   int       `json:"count"`
-	Ready   int       `json:"ready"`
-	Updated time.Time `json:"updated"`
-	Detail  string    `json:"detail,omitempty"`
+	State    string    `json:"state"`
+	Count    int       `json:"count"`
+	Ready    int       `json:"ready"`
+	Updated  time.Time `json:"updated"`
+	Detail   string    `json:"detail,omitempty"`
+	Snapshot string    `json:"snapshot,omitempty"`
 }
 
 var (
@@ -95,63 +94,93 @@ func readScanJSON(src string, v any) error {
 	defer f.Close()
 	return json.NewDecoder(f).Decode(v)
 }
-func scanCloudList(ctx context.Context, st *store.Store, share string, root *os.Root, progress func(int)) ([]scanCloudFile, string, error) {
-	var files []scanCloudFile
+func walkScanCloud(ctx context.Context, st *store.Store, share string, root *os.Root, visit func(scanCloudFile) error, progress func(int)) (string, error) {
+	count := 0
 	dirs := []string{""}
 	var binding string
 	lastUpdate := time.Now()
 	for len(dirs) > 0 {
 		dir := dirs[len(dirs)-1]
 		dirs = dirs[:len(dirs)-1]
-		rows, b, err := st.ListScanSyncMetadata(ctx, share, dir)
-		if err != nil {
-			return nil, "", err
-		}
-		if binding == "" {
-			binding = b
-		}
-		if b == "" || b != binding {
-			return nil, "", errors.New("扫描目录绑定发生变化")
-		}
-		for _, r := range rows {
-			when, err := time.Parse(time.RFC3339Nano, r.ModTime)
-			if err != nil {
-				return nil, "", err
+		b, err := st.VisitScanSyncMetadata(ctx, share, dir, binding, func(r store.ScanSyncEntry) error {
+			if err := cloudio.Yield(ctx); err != nil {
+				return err
 			}
-			rel := path.Join(dir, r.Name)
-			file := scanCloudFile{Path: rel, Size: r.Size, MTimeNS: when.UnixNano(), Dir: r.IsDir}
-			if !file.Dir {
-				file.Change, err = scanFileChange(ctx, root, file)
-				if err != nil {
-					return nil, "", err
+			if count%32 == 0 {
+				if err := cloudio.Wait(ctx, 0); err != nil {
+					return err
 				}
 			}
-			files = append(files, file)
+			file := scanCloudFile{Path: r.Path, Size: r.Size, MTimeNS: r.ModTime.UnixNano(), Dir: r.IsDir}
+			if !file.Dir {
+				change, err := scanFileChange(ctx, root, file)
+				if err != nil {
+					return err
+				}
+				file.Change = change
+			}
+			if err := visit(file); err != nil {
+				return err
+			}
+			count++
 			if time.Since(lastUpdate) >= 3*time.Second {
-				progress(len(files))
+				progress(count)
 				lastUpdate = time.Now()
 			}
 			if r.IsDir {
-				dirs = append(dirs, rel)
+				dirs = append(dirs, r.Path)
 			}
+			return nil
+		})
+		if err != nil {
+			return "", err
 		}
+		binding = b
+	}
+	return binding, nil
+}
+func scanCloudList(ctx context.Context, st *store.Store, share string, root *os.Root, progress func(int)) ([]scanCloudFile, string, error) {
+	var files []scanCloudFile
+	binding, err := walkScanCloud(ctx, st, share, root, func(f scanCloudFile) error {
+		files = append(files, f)
+		return nil
+	}, progress)
+	if err != nil {
+		return nil, "", err
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, binding, nil
 }
+
+// Compare the final walk against the original sorted entries. The bitmap also
+// rejects duplicates if directory entries are changing during enumeration.
+func verifyScanCloudList(ctx context.Context, st *store.Store, share string, root *os.Root, files []scanCloudFile, binding string, progress func(int)) error {
+	seen := make([]uint64, (len(files)+63)/64)
+	count := 0
+	changed := errors.New("目录在同步过程中变化，将重试")
+	end, err := walkScanCloud(ctx, st, share, root, func(f scanCloudFile) error {
+		i := sort.Search(len(files), func(i int) bool { return files[i].Path >= f.Path })
+		if i == len(files) || !sameScanFile(files[i], f) {
+			return changed
+		}
+		bit := uint64(1) << uint(i%64)
+		if seen[i/64]&bit != 0 {
+			return changed
+		}
+		seen[i/64] |= bit
+		count++
+		return nil
+	}, progress)
+	if err != nil {
+		return err
+	}
+	if count != len(files) || end != binding {
+		return changed
+	}
+	return nil
+}
 func sameScanFile(a, b scanCloudFile) bool {
 	return a.Path == b.Path && a.Dir == b.Dir && a.Size == b.Size && a.MTimeNS == b.MTimeNS && a.Change == b.Change
-}
-func sameScanFiles(a, b []scanCloudFile) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !sameScanFile(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
 }
 func scanCloudErr(err error) string {
 	var e *pmcloud.Error
@@ -187,14 +216,16 @@ func (rt *Runtime) scanCloudLoop() {
 		case <-ctx.Done():
 		}
 	}()
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		rt.runScanCloud(ctx)
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	defer rt.scanCloud.closeWatches()
+	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+			rt.runScanCloud(ctx)
+			timer.Reset(time.Minute)
 		}
 	}
 }
@@ -202,7 +233,7 @@ func (rt *Runtime) scanCloudLoop() {
 // Enabled markers are written by the UI when the share is opted in. These can
 // identify shares for a local error report; only the server may authorize an upload.
 func (rt *Runtime) scanCloudBlocked(detail string) {
-	clear(rt.scanCloud.checked)
+	rt.scanCloud.controlUnavailable()
 	for _, sh := range rt.st.ListShares() {
 		if !sh.IsScan() {
 			continue
@@ -238,43 +269,73 @@ func (rt *Runtime) runScanCloud(ctx context.Context) {
 		return
 	}
 	if !state.Enabled {
-		clear(w.checked)
+		w.controlUnavailable()
 		for _, id := range state.Shares {
 			rt.saveScanProgress(id, "failed", 0, 0, "网站当前未允许这台储存端上传扫描共享")
 		}
 		return
 	}
-	if w.checked == nil {
-		w.checked = make(map[string]time.Time)
-	}
-	for id := range w.checked {
-		if !containsStr(state.Shares, id) {
-			delete(w.checked, id)
-		}
-	}
+	w.reconcile(state.Shares)
 	for _, id := range state.Shares {
-		if state.Active[id] != "" && time.Since(w.checked[id]) < cloudMirrorEvery {
-			continue
-		}
-
 		if ctx.Err() != nil {
 			return
 		}
-		if err := rt.syncScanShare(ctx, api, id, state.Active[id]); err != nil && ctx.Err() == nil {
+		now := time.Now()
+		s := w.shares[id]
+		if s == nil {
+			s = loadScanSchedule(rt.st.Root(), id, now)
+			w.shares[id] = s
+		}
+		w.pollWatch(rt.st, id, s, now)
+		active := state.Active[id]
+		if active != "" && s.detailsChecked != active {
+			restoreScanDetails(rt.mirrorContext(ctx), rt.st.Root(), id, active)
+			s.detailsChecked = active
+		}
+		if !s.due(active, now) {
+			if s.restoreReady && s.failures == 0 && s.check.readyFor(active) {
+				if err := writeScanJSON(scanCloudFilePath(rt.st.Root(), id, "status"), s.check.Progress); err == nil {
+					s.restoreReady = false
+				}
+			}
+			continue
+		}
+		// Events observed during the pass remain signalled on the Windows handle until the next poll.
+		s.dirty = false
+		w.published = ""
+		err := rt.syncScanShare(ctx, api, id, active)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			s.recordFailure(active, time.Now())
 			rt.saveScanProgress(id, "failed", 0, 0, scanCloudErr(err))
 			log.Printf("扫描共享云端同步未完成（%s）：%s", id, scanCloudErr(err))
-		} else if ctx.Err() == nil {
-			w.checked[id] = time.Now()
+			continue
 		}
+		s.recordSuccess(rt.st.Root(), id, w.published, now, time.Now())
 	}
 }
 func (rt *Runtime) saveScanProgress(id, state string, total, ready int, detail string) {
-	if err := writeScanJSON(scanCloudFilePath(rt.st.Root(), id, "status"), ScanCloudProgress{State: state, Count: total, Ready: ready, Detail: detail, Updated: time.Now()}); err != nil {
+	rt.writeScanProgress(id, ScanCloudProgress{State: state, Count: total, Ready: ready, Detail: detail})
+}
+func (rt *Runtime) saveScanReady(id, snapshot string, count int) {
+	rt.writeScanProgress(id, ScanCloudProgress{State: "ready", Snapshot: snapshot, Count: count, Ready: count})
+}
+func (rt *Runtime) writeScanProgress(id string, progress ScanCloudProgress) {
+	progress.Updated = time.Now()
+	if err := writeScanJSON(scanCloudFilePath(rt.st.Root(), id, "status"), progress); err != nil {
 		log.Printf("无法保存扫描共享进度（%s）：%v", id, err)
 	}
 }
 func (rt *Runtime) syncScanShare(ctx context.Context, api *pmcloud.Storage, id, active string) error {
-	rt.saveScanProgress(id, "scanning", 0, 0, "")
+	ctx = rt.mirrorContext(ctx)
+	defer scanBackground()()
+	phase := "scanning"
+	if active != "" {
+		phase = "checking"
+	}
+	rt.saveScanProgress(id, phase, 0, 0, "")
 	rootPath, _, err := rt.st.ResolveScan(id, "")
 	if err != nil {
 		return err
@@ -285,7 +346,7 @@ func (rt *Runtime) syncScanShare(ctx context.Context, api *pmcloud.Storage, id, 
 	}
 	defer root.Close()
 	files, binding, err := scanCloudList(ctx, rt.st, id, root, func(n int) {
-		rt.saveScanProgress(id, "scanning", n, 0, "")
+		rt.saveScanProgress(id, phase, n, 0, "")
 	})
 	if err != nil {
 		return err
@@ -313,17 +374,24 @@ func (rt *Runtime) syncScanShare(ctx context.Context, api *pmcloud.Storage, id, 
 		return err
 	}
 	local := scanCloudFilePath(rt.st.Root(), id, "manifest")
-	var old scanCloudManifest
-	known := active != "" && readScanJSON(local, &old) == nil && old.Snapshot == active && old.Binding == binding
-	if known && sameScanFiles(old.Entries, files) {
-		rt.saveScanProgress(id, "ready", len(files), len(files), "")
-		return nil
-	}
-	prior := make(map[string]scanCloudFile)
+	// A commit may succeed on the website even when its HTTP response is lost.
+	// A pending manifest is authoritative only if its snapshot matches the website.
+	pending := scanCloudFilePath(rt.st.Root(), id, "pending")
+	known, identical := matchScanManifest(ctx, pending, active, binding, files)
 	if known {
-		for _, f := range old.Entries {
-			prior[f.Path] = f
+		// Keep this confirmed generation before staging another. A later
+		// failed commit must not overwrite the only cache for the active one.
+		if err := os.Rename(pending, local); err != nil && !identical {
+			return err
 		}
+	} else {
+		known, identical = matchScanManifest(ctx, local, active, binding, files)
+	}
+	detailsRecorded := observeScanDetails(ctx, rt.st.Root(), id, active, known, identical, files)
+	if identical {
+		rt.scanCloud.published = active
+		rt.saveScanReady(id, active, len(files))
+		return nil
 	}
 	fileCount := 0
 	for _, f := range files {
@@ -335,7 +403,8 @@ func (rt *Runtime) syncScanShare(ctx context.Context, api *pmcloud.Storage, id, 
 	if err != nil {
 		return err
 	}
-	rt.saveScanProgress(id, "syncing", len(files), 0, "")
+	phase = "reusing"
+	rt.saveScanProgress(id, phase, len(files), 0, "")
 	// 目录记录先发：网站上父目录一定先于子项（首次同步中网页端按文件夹浏览、发布时校验父目录都靠这个），
 	// 文件夹结构也一开始就完整可见。
 	dirs := make([]pmcloud.ScanEntry, 0, scanEntryBatch)
@@ -390,7 +459,7 @@ func (rt *Runtime) syncScanShare(ctx context.Context, api *pmcloud.Storage, id, 
 		if err == nil {
 			if time.Since(lastSave) > 3*time.Second {
 				lastSave = time.Now()
-				rt.saveScanProgress(id, "syncing", len(files), dirCount+done, "")
+				rt.saveScanProgress(id, phase, len(files), dirCount+done, "")
 			}
 			return
 		}
@@ -406,9 +475,8 @@ func (rt *Runtime) syncScanShare(ctx context.Context, api *pmcloud.Storage, id, 
 		if f.Dir {
 			continue
 		}
-		if prev, ok := prior[f.Path]; ok && prev.FileID > 0 && sameScanFile(*f, prev) {
+		if f.FileID > 0 {
 			// 上一版就有、没变的文件直接沿用，不用传
-			f.FileID = prev.FileID
 			mu.Lock()
 			entry(pmcloud.ScanEntry{Path: f.Path, FileID: f.FileID, MTime: mtimeOf(f)}, nil)
 			mu.Unlock()
@@ -456,6 +524,10 @@ func (rt *Runtime) syncScanShare(ctx context.Context, api *pmcloud.Storage, id, 
 			return err
 		}
 	}
+	if len(todo) > 0 {
+		phase = "syncing"
+		rt.saveScanProgress(id, phase, len(files), dirCount+done, "")
+	}
 	for _, item := range todo {
 		if runCtx.Err() != nil {
 			break
@@ -471,6 +543,7 @@ func (rt *Runtime) syncScanShare(ctx context.Context, api *pmcloud.Storage, id, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer scanBackground()()
 			defer func() { <-sem }()
 			fileID, err := uploadScanFile(runCtx, api, root, id, snap, *f)
 			mu.Lock()
@@ -492,25 +565,39 @@ func (rt *Runtime) syncScanShare(ctx context.Context, api *pmcloud.Storage, id, 
 		}
 	}
 	rt.saveScanProgress(id, "verifying", len(files), 0, "")
-	again, endBinding, err := scanCloudList(ctx, rt.st, id, root, func(n int) {
+	err = verifyScanCloudList(ctx, rt.st, id, root, files, binding, func(n int) {
 		rt.saveScanProgress(id, "verifying", len(files), n, "")
 	})
 	if err != nil {
 		return err
 	}
-	if binding != endBinding || !sameScanFiles(files, again) {
-		return errors.New("目录在同步过程中变化，将重试")
-	}
 	if err := verifyRoot(); err != nil {
 		return err
 	}
+	rt.saveScanProgress(id, "publishing", len(files), len(files), "")
+	if err := writeScanManifest(pending, snap, binding, files); err != nil {
+		return err
+	}
+	if detailsRecorded {
+		stageScanDetails(ctx, rt.st.Root(), id, snap)
+	}
 	if err := api.ScanCommit(ctx, id, snap, len(files)); err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// A disconnected response can follow a committed transaction. Never
+		// announce completion from the local pending manifest alone.
+		confirmed, checkErr := api.ScanRetain(ctx, "", nil)
+		if checkErr != nil || !confirmed.Enabled || confirmed.Active[id] != snap {
+			return err
+		}
 	}
-	if err := writeScanJSON(local, scanCloudManifest{Snapshot: snap, Binding: binding, Entries: files}); err != nil {
-		return err
+	rt.scanCloud.published = snap
+	if err := os.Rename(pending, local); err != nil {
+		// The acknowledged manifest remains recoverable under its pending name.
+		log.Printf("扫描共享已发布，稍后将按已确认的版本读取本地清单")
 	}
-	rt.saveScanProgress(id, "ready", len(files), len(files), "")
+	rt.saveScanReady(id, snap, len(files))
 	return nil
 }
 
@@ -590,7 +677,7 @@ func scanBufferUpload(ctx context.Context, api *pmcloud.Storage, f *os.File, lis
 		return scanStreamUpload(ctx, api, f, listed, share, snap, meta)
 	}
 	data := make([]byte, meta.Size)
-	if _, err := io.ReadFull(io.NewSectionReader(f, 0, meta.Size), data); err != nil {
+	if _, err := io.ReadFull(cloudio.Reader(ctx, io.NewSectionReader(f, 0, meta.Size)), data); err != nil {
 		return 0, err
 	}
 	sum := sha256.Sum256(data)
@@ -654,11 +741,12 @@ func scanFileChange(ctx context.Context, root *os.Root, meta scanCloudFile) (str
 func scanFileDigest(ctx context.Context, f *os.File) (string, error) {
 	h := sha256.New()
 	buf := make([]byte, 128<<10)
+	reader := cloudio.Reader(ctx, f)
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		n, err := f.Read(buf)
+		n, err := reader.Read(buf)
 		h.Write(buf[:n])
 		if err == io.EOF {
 			break

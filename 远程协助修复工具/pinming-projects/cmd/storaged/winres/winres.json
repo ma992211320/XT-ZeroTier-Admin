@@ -16,7 +16,7 @@
       "0409": {
         "identity": {
           "name": "PinmingProjectsStorage",
-          "version": "1.0.78.0"
+          "version": "1.0.59.0"
         },
         "description": "XT项目管理 储存端",
         "minimum-os": "win7",
@@ -31,15 +31,15 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "1.0.78.0",
-          "product_version": "1.0.78.0"
+          "file_version": "1.0.59.0",
+          "product_version": "1.0.59.0"
         },
         "info": {
           "0804": {
             "ProductName": "XT项目管理",
             "FileDescription": "XT项目管理（储存端服务与设置界面）",
-            "FileVersion": "1.0.78",
-            "ProductVersion": "1.0.78",
+            "FileVersion": "1.0.59.0",
+            "ProductVersion": "CS1.0.59",
             "OriginalFilename": "PinmingProjectsStorage.exe",
             "LegalCopyright": "© 2026 XT团队 版权所有。禁止破解、修改授权校验或分发破解版本。",
             "Comments": "项目文件集中存储，仅在 ZeroTier 内网提供服务",

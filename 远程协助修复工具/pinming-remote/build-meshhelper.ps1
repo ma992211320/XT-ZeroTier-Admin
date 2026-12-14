@@ -26,17 +26,17 @@ Write-Host "Building XT MeshHelper beta $Version"
 $env:XT_WFP_ISOLATED_VM_TEST = ''
 $env:XT_DNS_NATIVE_READ_TEST = ''
 $env:XT_POLICY_CORE_VALIDATOR = Join-Path $work 'installer/redist/meshcore/XTMeshCore.exe'
-go test ./internal/meshapps ./internal/meshwake ./internal/meshagent ./internal/update ./internal/meshroute ./internal/meshguard ./internal/meshdns ./internal/meshaudit ./internal/unlock ./internal/meshpreflight ./internal/meshbrowsercheck ./internal/meshcorecheck ./internal/meshtunaddr ./internal/meshtimezone ./internal/meshclash ./internal/meshcontrol
+go test ./internal/meshapps ./internal/meshwake ./internal/meshagent ./internal/update ./internal/meshroute ./internal/meshtransport ./internal/meshguard ./internal/meshdns ./internal/meshaudit ./internal/unlock ./internal/meshpreflight ./internal/meshbrowsercheck ./internal/meshcorecheck ./internal/meshtunaddr ./internal/meshtimezone ./internal/meshclash ./internal/meshcontrol ./internal/meshtraffic
 Assert-NativeExit 'Windows native regression tests'
 go test -v ./internal/meshrule
 Assert-NativeExit 'Windows bundled-core DNS regression tests'
-go test -v -tags desktop,production ./cmd/meshhelper
+go test -v -tags desktop,production ./internal/meshdesk
 Assert-NativeExit 'Windows meshhelper state tests'
 Push-Location cmd/meshhelper
 go-winres make --arch amd64 --product-version $numeric --file-version "$numeric.0"
 Assert-NativeExit 'meshhelper resources'
 Pop-Location
-go build -tags desktop,production -ldflags "-w -s -H windowsgui -X main.AppVersion=$Version" -o bin/XTMeshHelper.exe ./cmd/meshhelper
+go build -tags desktop,production -ldflags "-w -s -H windowsgui -X pinming-remote/internal/meshdesk.AppVersion=$Version" -o bin/XTMeshHelper.exe ./cmd/meshhelper
 Assert-NativeExit 'meshhelper build'
 $pe = (Get-Item bin/XTMeshHelper.exe).VersionInfo
 if ($pe.FileVersion -ne "$numeric.0" -and $pe.FileVersion -ne $numeric) { throw "Main PE version mismatch: $($pe.FileVersion)" }

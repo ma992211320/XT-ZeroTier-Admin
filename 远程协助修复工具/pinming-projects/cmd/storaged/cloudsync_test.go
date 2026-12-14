@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -58,17 +61,19 @@ func TestMirrorKeepsCloudWhenDiskMissing(t *testing.T) {
 	var dropped []any
 	site := fakeSite(func(path string, body map[string]any) any {
 		switch path {
-		case "/api/desktop/software/pmcloud/mirror/list":
-			return map[string]any{"files": remote}
-		case "/api/desktop/software/pmcloud/mirror/drop":
+		case "/api/desktop/software/pmcloud/mirror/head":
+			return map[string]any{"protocol": 1, "project_root_files": true, "project_id": p.ID, "head": fmt.Sprintf("%x", sha256.Sum256([]byte("pm-mirror-v1\n"+p.ID+"\n1\n2\n")))}
+		case "/api/desktop/software/pmcloud/mirror/page":
+			return map[string]any{"protocol": 1, "project_root_files": true, "project_id": p.ID, "after_id": 0, "upper_id": 2, "next_id": 2, "has_more": false, "files": remote}
+		case "/api/desktop/software/pmcloud/mirror/drop-page":
 			dropped = append(dropped, body["file_ids"].([]any)...)
+			return map[string]any{"protocol": 1, "project_root_files": true, "project_id": p.ID, "accepted": len(body["file_ids"].([]any))}
 		default:
 			t.Errorf("意外请求 %s", path)
 		}
 		return nil
 	})
 	api := &pmcloud.Storage{API: pmcloud.API{Base: "http://site", HTTP: &http.Client{Transport: site}}}
-	cache := map[string]mirrorCacheItem{}
 
 	// 共享目录整个不见了（拔盘、盘符变了）
 	shareDir := st.ProjectPath(sh, p)
@@ -76,7 +81,7 @@ func TestMirrorKeepsCloudWhenDiskMissing(t *testing.T) {
 	if err := os.Rename(shareDir, moved); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.mirrorProject(api, p.ID, cache); err == nil {
+	if err := rt.mirrorOne(context.Background(), api, p.ID, nil, true); err == nil {
 		t.Fatal("项目目录读不到应报错")
 	}
 	if len(dropped) != 0 {
@@ -87,7 +92,7 @@ func TestMirrorKeepsCloudWhenDiskMissing(t *testing.T) {
 	}
 
 	// 一切正常时什么都不撤
-	if err := rt.mirrorProject(api, p.ID, cache); err != nil || len(dropped) != 0 {
+	if err := rt.mirrorOne(context.Background(), api, p.ID, nil, true); err != nil || len(dropped) != 0 {
 		t.Fatalf("正常比对不该撤副本：err=%v dropped=%v", err, dropped)
 	}
 
@@ -95,7 +100,7 @@ func TestMirrorKeepsCloudWhenDiskMissing(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "b.dwg")); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.mirrorProject(api, p.ID, cache); err != nil {
+	if err := rt.mirrorOne(context.Background(), api, p.ID, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if len(dropped) != 1 || dropped[0].(float64) != 2 {

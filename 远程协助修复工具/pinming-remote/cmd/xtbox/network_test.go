@@ -11,8 +11,8 @@ func TestNetworkInputAndParse(t *testing.T) {
 	if !validNetworkID("001122334455aAbB") {
 		t.Fatal("valid id rejected")
 	}
-	nets, err := parseNetworks(`[{"id":"0011223344556677","status":"ACCESS_DENIED","assignedAddresses":[]}]`)
-	if err != nil || len(nets) != 1 || nets[0].Status != "ACCESS_DENIED" {
+	nets, err := parseNetworks(`[{"id":"0011223344556677","status":"ACCESS_DENIED","assignedAddresses":[],"portDeviceName":"ethernet_2"}]`)
+	if err != nil || len(nets) != 1 || nets[0].Status != "ACCESS_DENIED" || nets[0].PortDeviceName != "ethernet_2" {
 		t.Fatal(nets, err)
 	}
 	if _, err = parseNetworks("missing authtoken.secret"); err == nil {
@@ -29,18 +29,32 @@ func TestCatalogCacheIdentity(t *testing.T) {
 }
 
 func TestPauseSelectsOnlyExactNetworkAdapter(t *testing.T) {
-	adapters := []networkAdapter{{mac: "aa:bb:cc:dd:ee:01", guid: "first"}, {mac: "aa:bb:cc:dd:ee:02", guid: "second", disabled: true}}
-	a, err := findNetworkAdapter("aa:bb:cc:dd:ee:02", adapters)
+	adapters := []networkAdapter{
+		{mac: "aa:bb:cc:dd:ee:01", guid: "first", deviceName: "ethernet_1"},
+		{mac: "aa:bb:cc:dd:ee:02", guid: "second", deviceName: "ethernet_2", disabled: true},
+	}
+	a, err := findNetworkAdapter("aa:bb:cc:dd:ee:02", "", adapters)
 	if err != nil || a.guid != "second" || !a.disabled {
 		t.Fatal(a, err)
 	}
-	if _, err = findNetworkAdapter("aa:bb:cc:dd:ee:03", adapters); err == nil {
+	if _, err = findNetworkAdapter("aa:bb:cc:dd:ee:03", "", adapters); err == nil {
 		t.Fatal("must not fall back to a different network")
 	}
-	if _, err = findNetworkAdapter("aa:bb:cc:dd:ee:02", append(adapters, adapters[1])); err == nil {
+	if _, err = findNetworkAdapter("bad';whoami", "", adapters); err == nil {
+		t.Fatal("invalid MAC accepted")
+	}
+	adapters = append(adapters, networkAdapter{mac: "aa:bb:cc:dd:ee:02", guid: "stale", deviceName: "ethernet_3"})
+	if _, err = findNetworkAdapter("aa:bb:cc:dd:ee:02", "", adapters); err == nil {
 		t.Fatal("ambiguous adapters must be rejected")
 	}
-	if _, err = findNetworkAdapter("bad';whoami", adapters); err == nil {
-		t.Fatal("invalid MAC accepted")
+	a, err = findNetworkAdapter("aa:bb:cc:dd:ee:02", "Ethernet_2", adapters)
+	if err != nil || a.guid != "second" {
+		t.Fatalf("native port name did not resolve duplicate MAC: %+v, %v", a, err)
+	}
+	if _, err = findNetworkAdapter("aa:bb:cc:dd:ee:01", "ethernet_2", adapters); err == nil {
+		t.Fatal("MAC and native port name must match the same adapter")
+	}
+	if _, err = findNetworkAdapter("aa:bb:cc:dd:ee:02", "ethernet_2", append(adapters, adapters[1])); err == nil {
+		t.Fatal("duplicate MAC and port name must be rejected")
 	}
 }

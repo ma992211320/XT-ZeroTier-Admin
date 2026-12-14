@@ -8,7 +8,7 @@ $h = function ($v) { return htmlspecialchars((string) $v); };
 $cfRoles = ['owner' => '机主', 'deputy' => '副管理员', 'member' => '成员'];
 $userExtraHead = ($userExtraHead ?? '') . '<link rel="stylesheet" href="/design-system/cloud-files.css?v=20261202f">';
 // 页面内容（左栏储存端与共享、文件列表、预览弹窗）由 cloud-files.js 生成；所有文字用 textContent 写入。
-$userExtraScripts = '<script src="/public/js/cloud-files.js?v=20261203g"></script><script>XTCloudFiles.mount(document.getElementById(\'cfRoot\'));</script>';
+$userExtraScripts = '<script src="/public/js/cloud-files.js?v=20261206-rootfiles"></script><script>XTCloudFiles.mount(document.getElementById(\'cfRoot\'));</script>';
 include APP_DIR . '/modules/account/views/user/layout_start.php';
 include APP_DIR . '/modules/account/views/user/partials/flash.php';
 ?>

@@ -39,15 +39,88 @@ function showView(v, t, s) {
   if (s) scope = s;
   if (t) setTab(t); else if (v === "store") renderStore();
   document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.view === v && (!b.dataset.scope || b.dataset.scope === scope)));
-  ["home", "store", "me", "networks", "devices", "diagnostics", "settings", "remote"].forEach((k) => { $("view-" + k).hidden = k !== v; });
+  ["home", "store", "me", "networks", "devices", "diagnostics", "settings", "mesh"].forEach((k) => { $("view-" + k).hidden = k !== v; });
+  if (v === "mesh" && window.xtMountMesh) window.xtMountMesh();
   window.dispatchEvent(new Event("xt:view-change"));
   if (v === "me" && !state.loggedIn) setTimeout(() => $("email").focus(), 30);
 }
+window.xtShowAccount = () => showView("me");
+
 function setTab(t) {
   tab = t;
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x.dataset.tab === t));
   renderStore();
 }
+
+const locationsForm = $("installLocationsForm");
+const locationStatus = $("installLocationsStatus");
+const downloadLocation = $("downloadLocation");
+const installLocation = $("appInstallLocation");
+let locationsLoaded = false;
+
+function showLocationStatus(message, error = false) {
+  locationStatus.textContent = message;
+  locationStatus.classList.toggle("err", error);
+  locationStatus.hidden = !message;
+}
+
+function setLocationControls(disabled) {
+  for (const input of locationsForm.elements) input.disabled = disabled;
+}
+
+async function loadInstallLocations() {
+  const dirs = await api().InstallLocations();
+  downloadLocation.value = dirs.downloadDir;
+  installLocation.value = dirs.installDir;
+  locationsLoaded = true;
+}
+
+window.addEventListener("xt:view-change", async () => {
+  if (view !== "settings" || locationsLoaded || downloadLocation.disabled) return;
+  setLocationControls(true);
+  try {
+    await loadInstallLocations();
+    showLocationStatus("");
+  } catch (err) {
+    showLocationStatus("读取目录失败：" + err, true);
+  } finally {
+    setLocationControls(false);
+  }
+});
+
+async function browseInstallLocation(input) {
+  setLocationControls(true);
+  try {
+    const path = await api().BrowseInstallLocation(input.value);
+    if (path) input.value = path;
+  } catch (err) {
+    showLocationStatus("打开文件夹选择器失败：" + err, true);
+  } finally {
+    setLocationControls(false);
+  }
+}
+
+async function saveInstallLocations(downloadDir, installDir) {
+  if (downloadLocation.disabled) return;
+  setLocationControls(true);
+  try {
+    await api().SaveInstallLocations(downloadDir, installDir);
+    await loadInstallLocations();
+    showLocationStatus("目录已保存");
+  } catch (err) {
+    showLocationStatus("保存目录失败：" + err, true);
+  } finally {
+    setLocationControls(false);
+  }
+}
+
+$("browseDownloadLocation").addEventListener("click", () => browseInstallLocation(downloadLocation));
+$("browseAppInstallLocation").addEventListener("click", () => browseInstallLocation(installLocation));
+$("resetInstallLocations").addEventListener("click", () => saveInstallLocations("", ""));
+locationsForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveInstallLocations(downloadLocation.value, installLocation.value);
+});
 
 // ---------------------------------------------------------------------------
 // 数据
@@ -59,24 +132,51 @@ async function refresh() {
   try { o = await api().Overview(); } catch (e) { if(generation===refreshGeneration){profileReadError="读取失败，请重试";renderSide();renderMe();toast("读取失败："+e);} return; }
   if (generation !== refreshGeneration) return;
   const previousApps=state.apps;
-  const sameAccount = state.loggedIn && o.loggedIn && state.email === (o.email || "");
+  const catalogMissing = o.offline && !Array.isArray(o.apps);
+  const sameAccount = state.loggedIn && o.loggedIn && (catalogMissing || state.email === (o.email || ""));
   if (!sameAccount) {profile = null;profileReadError="";profileUpdatedAt=0;}
-  state = { apps: (o.apps || []).filter(a => (a.managementOnly && a.installed) || (!["purchase", "denied", "login"].includes(a.blocked) && !["buy", "login"].includes(a.action))), loggedIn: o.loggedIn, offline: o.offline, username: o.username || "", email: o.email || "" };
+  const apps = catalogMissing && sameAccount ? previousApps : (o.apps || []).filter(a =>
+    (a.managementOnly && a.installed) || (!["purchase", "denied", "login"].includes(a.blocked) && !["buy", "login"].includes(a.action)));
+  state = { apps, loggedIn: o.loggedIn, offline: o.offline,
+    username: o.username || (sameAccount ? state.username : ""),
+    email: o.email || (sameAccount ? state.email : "") };
   if(sameAccount)state.apps.forEach(a=>{const old=previousApps.find(x=>x.key===a.key);if(old&&a.installed){a.running=old.running;a.runningKnown=old.runningKnown;}});
   if(typeof refreshRunningApps==='function')refreshRunningApps();
   $("notice").hidden = !o.message;
   $("notice").textContent = o.message || "";
   render();
   setTimeout(askDupAll, 0);
+  let accountFresh = false;
   if (o.loggedIn) {
-    try { const result = await api().Profile(); if (generation !== refreshGeneration) return; if(result && result.error){profileReadError=result.error;if(!profile)profile=result;}else{profile=result;profileReadError="";profileUpdatedAt=Date.now();} } catch (e) { if (generation !== refreshGeneration) return; profileReadError="读取账户失败，请刷新重试";if(!profile)profile={error:profileReadError}; }
+    try {
+      const result = await api().Profile();
+      if (generation !== refreshGeneration) return;
+      if (result?.error) {
+        profileReadError = result.error;
+        if (!profile) profile = result;
+      } else {
+        profile = result;
+        profileReadError = "";
+        profileUpdatedAt = Date.now();
+        accountFresh = !!result;
+        if (result?.user && catalogMissing) {
+          state.username = result.user.username || "";
+          state.email = result.user.email || "";
+        }
+      }
+    } catch {
+      if (generation !== refreshGeneration) return;
+      profileReadError = "读取账户失败，请刷新重试";
+      if (!profile) profile = {error: profileReadError};
+    }
     if (!profile) { // 令牌刚失效
-      if (state.loggedIn) { toast("登录状态已失效，请重新登录"); state.loggedIn = false; state.apps = []; profile=null;profileUpdatedAt=0; render(); return; }
+      if (state.loggedIn) { toast("登录状态已失效，请重新登录"); state.loggedIn = false; state.apps = []; profile=null;profileUpdatedAt=0; render(); return {catalog: false, account: false}; }
     }
     renderSide();
     renderMe();
     renderHome();
   }
+  return {catalog: !o.offline, account: accountFresh};
 }
 
 function render() {
@@ -94,7 +194,7 @@ function find(key) { return state.apps.find((a) => a.key === key); }
 function renderSide() {
   const name = state.username || state.email;
   const mb = profile && profile.membership;
-  $("topName").textContent = state.loggedIn ? name : "未登录";
+  $("topName").textContent = state.loggedIn ? name || "已登录" : "未登录";
   $("topAvatar").textContent = state.loggedIn ? (name || "?").slice(0, 1).toUpperCase() : "?";
   $("topMember").textContent = state.loggedIn ? (mb ? mb.name + (profileReadError ? " · 待刷新" : "") : profile && profile.error ? "会员状态暂不可用" : "会员状态读取中") : "未登录";
   $("topMember").className = "tier-badge " + (mb ? mb.tier : "free");
@@ -118,9 +218,9 @@ function renderHome() {
   const runningApps=state.apps.filter(a=>!a.managementOnly&&a.installed&&a.runningKnown&&a.running);
   const unknown=installed.filter(a=>!a.managementOnly&&!a.runningKnown).length;
   $("homeAppStatus").textContent=(unknown===installed.filter(a=>!a.managementOnly).length&&unknown>0?'运行状态待确认':'运行中 '+runningApps.length+' 个')+' · 已安装 '+installed.length+' 个'+(unknown?' · '+unknown+' 个状态待确认':'');
-  const preferred = ['client', 'printer', 'printer-paid-client', 'lockhelper', 'assist', 'meshhelper'];
+  const preferred = ['client', 'printer', 'printer-paid-client', 'lockhelper', 'assist'];
   const prefs=homePreferences();
-  const openable = installed.filter(a=>!a.managementOnly && a.canOpen && catOf(a)!=='server' && a.key!=='zerotier').sort((a,b)=>{const rank=k=>preferred.includes(k)?preferred.indexOf(k):preferred.length;const pin=k=>prefs.pins.indexOf(k);const ap=pin(a.key),bp=pin(b.key);if(ap>=0||bp>=0)return(ap<0?999:ap)-(bp<0?999:bp);return(prefs.recent[b.key]||0)-(prefs.recent[a.key]||0)||rank(a.key)-rank(b.key);}).slice(0,4);
+  const openable = installed.filter(a=>!a.managementOnly && a.canOpen && catOf(a)!=='server' && a.key!=='zerotier' && a.key!=='meshhelper').sort((a,b)=>{const rank=k=>preferred.includes(k)?preferred.indexOf(k):preferred.length;const pin=k=>prefs.pins.indexOf(k);const ap=pin(a.key),bp=pin(b.key);if(ap>=0||bp>=0)return(ap<0?999:ap)-(bp<0?999:bp);return(prefs.recent[b.key]||0)-(prefs.recent[a.key]||0)||rank(a.key)-rank(b.key);}).slice(0,4);
   $("launch").innerHTML = openable.length ? openable.map(a=>'<button class="home-shortcut" data-act="open" data-key="'+esc(a.key)+'">'+iconImg(a)+'<span><strong>'+esc(a.name)+'</strong><small>'+(a.runningKnown&&a.running?'<i class="app-running-dot" aria-hidden="true"></i>运行中':a.runningKnown?'未运行':'状态待确认')+(prefs.pins.includes(a.key)?' · 已固定':'')+'</small></span></button>').join('') : '<p class="empty-launch">暂无已安装的常用应用，<button class="link" data-goto="store">前往应用中心</button>。</p>';
   const labels=runningApps.slice().sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'));
   $("homeArtLabels").innerHTML=labels.slice(0,6).map(a=>'<span><i class="app-running-dot" aria-hidden="true"></i>'+esc(a.name)+'</span>').join('')+(labels.length>6?'<span class="running-overflow">另 '+(labels.length-6)+' 个运行中</span>':'');
@@ -149,7 +249,7 @@ function renderStore() {
   $("serverWarn").hidden = scope !== "server";
   const inScope = (a) => catOf(a) === scope;
   const q = $("appSearch").value.trim().toLowerCase();
-  const source = state.apps.filter(a => ((a.managementOnly && a.installed && tab === "installed") || (!a.managementOnly && inScope(a))) && (!q || (a.name + a.summary).toLowerCase().includes(q)));
+  const source = state.apps.filter(a => (a.key !== "meshhelper" || a.installed || a.portable) && ((a.managementOnly && a.installed && tab === "installed") || (!a.managementOnly && inScope(a))) && (!q || (a.name + a.summary).toLowerCase().includes(q)));
   const installedInScope = source.filter(a => a.installed), updatesInScope = source.filter(a => a.installed && (a.action === "update" || a.action === "switch"));
   $("cntInstalled").textContent = installedInScope.length || "";
   $("cntUpdate").textContent = updatesInScope.length || "";
@@ -179,6 +279,7 @@ const GROUPS = {
 function catOf(a) { return GROUPS[a.category] ? a.category : "client"; }
 
 function card(a) {
+  if (a.key === "meshhelper") return '<div class="app" data-key="meshhelper"><div class="head">'+iconImg(a,"ico")+'<div class="title"><div class="name">'+esc(a.name)+'</div><div class="ver">已安装 '+esc(ver(a.current)||"（版本未知）")+'</div></div></div><div class="sum">Windows 组网已内置在左侧「组网」。这是以前单独安装的副本，可以卸载，避免和盒子里的后台同时改路由。</div><div class="acts"><button data-act="uninstall" data-key="meshhelper"'+(busyOf(a)?' disabled':'')+'>卸载旧版</button></div></div>';
   if(a.managementOnly) return '<article class="app"><div class="head">'+iconImg(a,'ico')+'<div class="title"><h3>'+esc(a.name)+'</h3><p class="ver">已安装 '+esc(ver(a.current))+'</p></div></div><span class="pill warn">权益不可用 · 仅本机管理</span><p class="muted">可卸载已安装的副本，恢复权益后才能通过盒子打开、安装或更新。</p><div class="acts"><button data-act="uninstall" data-key="'+esc(a.key)+'"'+(busyOf(a)?' disabled':'')+'>卸载</button></div></article>';
   const busy = busyOf(a);
   let verLine;
@@ -229,7 +330,9 @@ function card(a) {
   }
   return '<div class="app" data-key="' + esc(a.key) + '">' +
     '<div class="head">' + iconImg(a, "ico") +
-    '<div class="title"><div class="name">' + esc(a.name) + '</div><div class="ver">' + verLine + "</div></div></div>" +
+    '<div class="title"><div class="name">' + esc(a.name) + '</div><div class="ver">' + verLine + "</div></div>" +
+    (a.key === "client" ? '<button type="button" class="sm projects-manual-button" data-projects-manual' +
+      (isProjectsManualAvailable() ? "" : " hidden") + '>使用手册</button>' : "") + "</div>" +
     '<div class="sum">' + esc(a.summary) + "</div>" +
     '<div class="meta">' + pills.join("") + seg + "</div>" +
     '<div class="acts">' + acts + "</div></div>";
@@ -239,7 +342,10 @@ function card(a) {
 // 个人中心
 // ---------------------------------------------------------------------------
 function renderMe() {
- $("profileRefreshNotice").hidden=!profileReadError;$("profileRefreshNotice").textContent=profileReadError ? "显示上次读取的数据："+profileReadError : "";
+  $("profileRefreshNotice").hidden = !profileReadError;
+  $("profileRefreshNotice").textContent = profileReadError
+    ? (profile?.user ? "显示上次读取的数据：" : "账户资料暂未读取：") + profileReadError
+    : "";
   if (typeof renderDevices === "function") renderDevices();
   $("meLogin").hidden = state.loggedIn;
   $("meBox").hidden = !state.loggedIn;
@@ -291,7 +397,7 @@ function renderMember() {
   else now += '<span class="muted">开通 Pro / Ultra 可下载更多软件，并赠送网络、网络锁时长和出口流量</span>';
   $("memberNow").innerHTML = now;
   const b = mb.benefits;
-  $("memberPerks").innerHTML = b ? "<div><b>赠送网络</b>" + esc(b.network) + "</div><div><b>品茗网络锁</b>" + esc(b.lock) + "</div><div><b>出口流量</b>" + esc(b.exit) + "</div>" : "";
+  $("memberPerks").innerHTML = b ? "<div><b>赠送网络</b>" + esc(b.network) + "</div><div><b>网络锁</b>" + esc(b.lock) + "</div><div><b>出口流量</b>" + esc(b.exit) + "</div>" : "";
   $("memberPerks").hidden = !b;
   const can = mb.can_buy && (mb.tiers || []).some((t) => t.open && t.action);
   $("memberUpBtn").hidden = !can;
@@ -454,7 +560,7 @@ async function askDup(a, auto) {
   dupAsked[a.key] = d.sig;
   let text = "本机同时装了" + a.name + "的" + chName(d.newChannel) + " " + ver(d.newVersion) + " 和" + chName(d.oldChannel) + " " + ver(d.oldVersion) +
     "。是否卸载旧版本（" + chName(d.oldChannel) + " " + ver(d.oldVersion) + "）？会弹一次管理员确认。";
-  if (a.key === "assist" && d.oldChannel === "beta") text += "\n\n测试版卸载时会一并移除远程协助后台服务，卸载后请在正式版「远程协助」页重新点一次「开启远程协助」。";
+  if (a.key === "assist" && d.oldChannel === "beta") text += "\n\n测试版卸载时会一并移除远程协助后台服务。远程协助已不在 XT盒子里，需要时请安装单独的远程修复助手。";
   const ok = await confirmBox("删除旧版本？", text, "卸载旧版本", "保留两个");
   if (!ok) { await api().KeepBoth(a.key, d.sig); await refresh(); return; }
   running[a.key] = "uninstall";
@@ -513,6 +619,23 @@ function confirmBox(title, text, okText, noText) {
   });
 }
 
+function isProjectsManualAvailable() {
+  return typeof projectsManualAvailable === "function" && projectsManualAvailable();
+}
+
+const projectsManualDialog = $("projectsManualDialog");
+const projectsManualFrame = $("projectsManualFrame");
+
+window.addEventListener("xt:network-change", () => {
+  const available = isProjectsManualAvailable();
+  const button = document.querySelector("[data-projects-manual]");
+  if (button) button.hidden = !available;
+  if (!available && projectsManualDialog.open) projectsManualDialog.close();
+});
+projectsManualDialog.addEventListener("close", () => {
+  if (!projectsManualDialog.open) projectsManualFrame.removeAttribute("src");
+});
+
 function closeMenus() { document.querySelectorAll(".menu .pop").forEach((p) => p.remove()); }
 
 // 全局点击：导航、跳页、网页链接、软件按钮
@@ -520,11 +643,39 @@ document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("button");
   if (!ev.target.closest(".menu")) closeMenus();
   if (!b) return;
+  if (b.hasAttribute("data-projects-manual")) {
+    if (!isProjectsManualAvailable() || projectsManualDialog.open) return;
+    projectsManualDialog.showModal();
+    projectsManualFrame.src = "/projects-manual.html";
+    return;
+  }
   if (b.dataset.view) { showView(b.dataset.view, null, b.dataset.scope); return; }
   if (b.dataset.goto) { showView(b.dataset.goto, b.dataset.tab, b.dataset.scope || (b.dataset.goto === "store" ? "client" : "")); return; }
   if (b.dataset.tab && b.closest(".tabs")) { setTab(b.dataset.tab); return; }
-  if (b.dataset.web) { api().OpenWeb(b.dataset.web); toast("已在浏览器打开"); return; }
-  if (b.hasAttribute("data-refresh")) { refresh(); toast("已刷新"); return; }
+  if (b.dataset.web) {
+    b.disabled = true;
+    try { await api().OpenWeb(b.dataset.web); }
+    catch { toast("无法打开浏览器，请重试"); }
+    finally { b.disabled = false; }
+    return;
+  }
+  if (b.hasAttribute("data-refresh")) {
+    if (b.disabled) return;
+    const accountPage = view === "me";
+    b.disabled = true;
+    try {
+      if (view === "store") refreshNetwork();
+      const result = await refresh();
+      if (result) {
+        if (accountPage && state.loggedIn) {
+          toast(result.account ? "会员权益已刷新" : "会员权益刷新失败，请重试或在网站查看");
+        } else {
+          toast(result.catalog ? "应用清单已刷新" : "应用清单刷新失败，暂用上次的清单");
+        }
+      }
+    } finally { b.disabled = false; }
+    return;
+  }
   if (b.hasAttribute("data-login")) { showView("me"); return; }
   const key = b.dataset.key;
   if (b.dataset.ch) {
@@ -580,12 +731,14 @@ $("loginForm").addEventListener("submit", async (ev) => {
   $("loginBtn").disabled = false;
   if (err) { $("loginErr").textContent = err; $("loginErr").hidden = false; return; }
   $("password").value = "";
+  state.loggedIn = false;
+  profile = null;
   toast("已登录");
   await refresh();
   showView("home");
 });
 $("logoutBtn").addEventListener("click", async () => {
-  const ok = await confirmBox("退出盒子登录？", "只退出盒子；已经自动登录的其他软件不受影响。");
+  const ok = await confirmBox("退出盒子登录？", "退出后，盒子及内置组网将退出登录。已登录的独立软件不受影响。");
   if (!ok) return;
   ++refreshGeneration;
   profile = null;profileReadError="";profileUpdatedAt=0;
@@ -610,10 +763,16 @@ if (window.runtime && window.runtime.EventsOn) {
 }
 
 // 盒子自己的更新
+const boxUpdateChannel = api().UpdateChannel();
+
+function boxVersionLabel(version, channel) {
+  return (channel === "beta" ? "cs-v" : "v") + version;
+}
+
 async function checkSelf(manual) {
-  const u = await api().CheckUpdate();
+  const [u, channel] = await Promise.all([api().CheckUpdate(), boxUpdateChannel]);
   if (u.available) {
-    $("updateText").textContent = "XT盒子有新版本 v" + u.version + "（" + u.sizeMb.toFixed(1) + " MB），当前 v" + u.current;
+    $("updateText").textContent = "XT盒子有新版本 " + boxVersionLabel(u.version, channel) + "（" + u.sizeMb.toFixed(1) + " MB），当前 " + boxVersionLabel(u.current, channel);
     $("updateBar").hidden = false;
   } else if (manual) {
     toast(u.error ? "检查更新失败：" + u.error : "已是最新版本");
@@ -628,9 +787,14 @@ $("updateLater").addEventListener("click", () => { $("updateBar").hidden = true;
 $("checkUpd").addEventListener("click", () => checkSelf(true));
 
 (async () => {
-  const v = await api().Version();
-  $("ver").textContent = "v" + v;
-  $("aboutVer").textContent = "当前版本 v" + v;
+  const [version, channel] = await Promise.all([api().Version(), boxUpdateChannel]);
+  const label = boxVersionLabel(version, channel);
+  const edition = channel === "beta" ? "测试版" : channel === "stable" ? "正式版" : "";
+  for (const id of ["titleVersion", "ver"]) {
+    $(id).textContent = label;
+    $(id).title = edition;
+  }
+  $("aboutVer").textContent = "当前版本 " + label + (edition ? "（" + edition + "）" : "");
   await refresh();
   checkSelf(false);
   // 窗口重新激活时刷新（比如在浏览器买完回来、在别处卸载了软件）

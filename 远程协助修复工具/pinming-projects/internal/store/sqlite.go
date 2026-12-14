@@ -145,7 +145,8 @@ CREATE TABLE IF NOT EXISTS recycle_items (
 
 func (s *Store) dbPath() string { return s.SysPath(DBFile) }
 
-func sqliteDSN(path string) (string, error) {
+// SQLiteFileURI escapes filesystem paths, including Windows drive roots, for SQLite connections.
+func SQLiteFileURI(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -154,7 +155,15 @@ func sqliteDSN(path string) (string, error) {
 	for i, part := range parts {
 		parts[i] = escapeDSNSeg(part)
 	}
-	return "file:" + strings.Join(parts, "/") + "?mode=rwc&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)", nil
+	return "file:" + strings.Join(parts, "/"), nil
+}
+
+func sqliteDSN(path string) (string, error) {
+	uri, err := SQLiteFileURI(path)
+	if err != nil {
+		return "", err
+	}
+	return uri + "?mode=rwc&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)", nil
 }
 
 func escapeDSNSeg(seg string) string {

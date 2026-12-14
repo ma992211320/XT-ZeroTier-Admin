@@ -160,7 +160,14 @@ def resource_check(root, command, version):
         raise ValueError(f'{command} 应用清单版本不一致')
 
 
-def version_check(root, product):
+def version_check(root, product, entry=None):
+    if product == 'pinming-remote' and entry == 'publish-xtbox.sh':
+        # XTBox writes the selected channel's version into its staged PE and
+        # installer. It can be built without the separate remote-assist app.
+        iss = (root / 'installer/xtbox.iss').read_text(encoding='utf-8-sig')
+        if 'VersionInfoVersion={#MyFileVersion}' not in iss or 'AppVersion={#MyAppVersion}' not in iss:
+            raise ValueError('盒子安装器缺少构建版本绑定')
+        return
     if product == 'usb-bridge':
         import xml.etree.ElementTree as ET
         version = ET.parse(root / 'src/UsbBridge.Desktop/UsbBridge.Desktop.csproj').findtext('.//Version')
@@ -212,6 +219,13 @@ def validate_output(output, source):
 
 
 def expected_packages(source, product, entry, arguments):
+    if product == 'pinming-remote' and entry == 'publish-xtbox.sh' and arguments:
+        if arguments != ['--beta']:
+            raise ValueError('盒子测试渠道使用 --beta')
+        version = (source / 'xtbox-beta-version.txt').read_text().strip()
+        if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+            raise ValueError('盒子测试版版本号无效')
+        return {f'测试版-XT盒子-Setup-{version}.exe'}
     if product == 'pinming-remote' and entry == 'publish-meshhelper.sh' and arguments:
         if len(arguments) != 1 or not re.fullmatch(r'CS\d+\.\d+\.\d+', arguments[0]):
             raise ValueError('组网助手测试版须显式指定 CSx.y.z')
@@ -288,7 +302,7 @@ def main():
         raise ValueError('内部程序不再作为独立候选发行，请使用对应的 publish-print 安装包入口')
     if args.entry not in ENTRIES.get(product, set()):
         raise ValueError('未登记的 Windows 构建入口')
-    version_check(source, product)
+    version_check(source, product, args.entry)
     original = inventory(source)
     arguments = args.arguments[1:] if args.arguments[:1] == ['--'] else args.arguments
     # Explicit versions prevent a shared counter from silently advancing another product.

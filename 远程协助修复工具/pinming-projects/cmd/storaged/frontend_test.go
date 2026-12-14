@@ -127,7 +127,7 @@ func TestSetupLaunchUIAfterSilent(t *testing.T) {
 }
 
 func TestWebsiteKeepsMovePerm(t *testing.T) {
-	root := filepath.Clean("../../../../app")
+	root := filepath.Clean("../../../../app/modules/projects")
 	acl, err := os.ReadFile(filepath.Join(root, "helpers/StoragedAcl.php"))
 	if err != nil {
 		t.Fatal(err)
@@ -159,9 +159,9 @@ $out = \App\Helpers\StoragedAcl::permsFromPost([
   'plain' => ['download' => '1'],
 ]);
 echo json_encode($out, JSON_UNESCAPED_UNICODE);`
-	php := "/www/server/php/82/bin/php" // 站点用 PHP 8.2；-n 免得加载服务器上的扩展配置
-	if _, err := os.Stat(php); err != nil {
-		t.Skip("本机没有 PHP 8.2")
+	php, err := exec.LookPath("php")
+	if err != nil {
+		t.Skip("此测试需要 PHP CLI")
 	}
 	cmd := exec.Command(php, "-n", "-r", script)
 	out, err := cmd.CombinedOutput()

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"net/netip"
 	"runtime"
 	"unsafe"
 
@@ -37,6 +38,8 @@ func guid(s string) windows.GUID {
 
 var (
 	subkey         = guid("{700f9e68-ae37-4b98-a66a-6b103e78a93f}")
+	overlaySubkey  = guid("{f32754dc-6b73-4737-a318-016d60ae946c}")
+	appSubkey      = guid("{0ae6d9d5-535c-4eaa-b6bc-c97030aa0ed4}")
 	layer4         = guid("{c38d57d1-05a7-4c33-904f-7fbceee60e82}")
 	layer6         = guid("{4a72393b-319f-44bc-84c3-ba54dcb3b6b4}")
 	fieldApp       = guid("{d78e1e87-8644-4ea5-9437-d809ecefc971}")
@@ -96,11 +99,23 @@ type filter struct {
 	EffectiveWeight value
 }
 
-func check(op string, code uintptr) error {
-	if code != 0 {
-		return fmt.Errorf("%s: Windows WFP 0x%08x", op, code)
+const (
+	wfpFilterNotFound = 0x80320003
+	wfpAlreadyExists  = 0x80320009
+)
+
+func check(op string, code uintptr, accepted ...uint32) error {
+	// WFP returns a DWORD. The syscall result may sign-extend it on Windows x64.
+	status := uint32(code)
+	if status == 0 {
+		return nil
 	}
-	return nil
+	for _, allowed := range accepted {
+		if status == allowed {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s: Windows WFP 0x%08x", op, status)
 }
 func key(slot int) windows.GUID {
 	b := sha256.Sum256([]byte(fmt.Sprintf("XTMeshHelper/app-guard/v1/%d", slot)))
@@ -112,6 +127,8 @@ func InterfaceLUID(index int) (uint64, error) {
 	code, _, _ := iphelper.Call(uintptr(index), uintptr(unsafe.Pointer(&luid)))
 	return luid, check("读取虚拟网卡", code)
 }
+
+const filterSlots = 256
 
 // Apply replaces this product's filter slots in one transaction. Any failed
 // operation rolls back to the old set, including failures during disable.
@@ -133,18 +150,40 @@ func Apply(rules []Rule) error {
 	name, _ := windows.UTF16PtrFromString("XT 应用出口保护 v1")
 	sub := sublayer{Key: subkey, Display: display{Name: name}, Flags: 1, Weight: 0xffff}
 	code, _, _ = subAdd.Call(uintptr(engine), uintptr(unsafe.Pointer(&sub)), 0)
-	if code != 0 && code != 0x80320009 /* FWP_E_ALREADY_EXISTS */ {
-		return check("建立保护层", code)
+	if err := check("建立保护层", code, wfpAlreadyExists); err != nil {
+		return err
 	}
-	for i := 0; i < 68; i++ {
+	if len(rules) > filterSlots {
+		return fmt.Errorf("保护规则过多")
+	}
+	for _, rule := range rules {
+		if !rule.Application {
+			continue
+		}
+		app := sublayer{Key: appSubkey, Display: display{Name: name}, Flags: 1, Weight: 0xfffd}
+		code, _, _ = subAdd.Call(uintptr(engine), uintptr(unsafe.Pointer(&app)), 0)
+		if err := check("建立应用路由保护层", code, wfpAlreadyExists); err != nil {
+			return err
+		}
+		break
+	}
+	for _, rule := range rules {
+		if !rule.Overlay {
+			continue
+		}
+		overlay := sublayer{Key: overlaySubkey, Display: display{Name: name}, Flags: 1, Weight: 0xfffe}
+		code, _, _ = subAdd.Call(uintptr(engine), uintptr(unsafe.Pointer(&overlay)), 0)
+		if err := check("建立 ZeroTier 路由保护层", code, wfpAlreadyExists); err != nil {
+			return err
+		}
+		break
+	}
+	for i := 0; i < filterSlots; i++ {
 		k := key(i)
 		code, _, _ = filterDelete.Call(uintptr(engine), uintptr(unsafe.Pointer(&k)))
-		if code != 0 && code != 0x80320003 {
-			return check("更新旧保护规则", code)
+		if err := check("更新旧保护规则", code, wfpFilterNotFound); err != nil {
+			return err
 		}
-	}
-	if len(rules) > 68 {
-		return fmt.Errorf("保护规则过多")
 	}
 	for slot, rule := range rules {
 		if err := add(engine, slot, rule, name); err != nil {
@@ -158,6 +197,9 @@ func Apply(rules []Rule) error {
 
 func add(engine windows.Handle, slot int, rule Rule, name *uint16) error {
 	conditions := []condition{{Key: fieldFlags, Match: 8 /* FLAGS_NONE_SET */, Value: value{Type: 3 /* UINT32 */, Data: 1 /* IS_LOOPBACK */}}}
+	if rule.BlockLoopback {
+		conditions = conditions[:0]
+	}
 	var application *blob
 	applicationPath := rule.Path
 	matchApp := uint32(0)
@@ -169,13 +211,9 @@ func add(engine windows.Handle, slot int, rule Rule, name *uint16) error {
 		matchApp = 10
 	}
 	if applicationPath != "" {
-		path, err := windows.UTF16PtrFromString(applicationPath)
+		var err error
+		application, err = applicationID(applicationPath)
 		if err != nil {
-			return err
-		}
-		code, _, _ := appID.Call(uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&application)))
-		runtime.KeepAlive(path)
-		if err := check("读取程序标识", code); err != nil {
 			return err
 		}
 		defer free.Call(uintptr(unsafe.Pointer(&application)))
@@ -187,13 +225,38 @@ func add(engine windows.Handle, slot int, rule Rule, name *uint16) error {
 	if rule.Port != 0 {
 		conditions = append(conditions, condition{Key: fieldPort, Value: value{Type: 2 /* UINT16 */, Data: uintptr(rule.Port)}})
 	}
+	if rule.Protocol != 0 {
+		conditions = append(conditions, condition{Key: fieldProtocol, Value: value{Type: 1 /* UINT8 */, Data: uintptr(rule.Protocol)}})
+	}
 	var pin runtime.Pinner
 	defer pin.Unpin()
 	if !rule.IPv6 && rule.TUN != 0 {
 		pin.Pin(&rule.TUN) // FWP_UINT64 stores a pointer inside a native union.
 		conditions = append(conditions, condition{Key: fieldInterface, Match: 10 /* NOT_EQUAL */, Value: value{Type: 4 /* UINT64 pointer */, Data: uintptr(unsafe.Pointer(&rule.TUN))}})
 	}
+	conditions = appendNetworkConditions(conditions, rule.Destination, &rule.OnInterface, &pin)
 	f := filter{Key: key(slot), Display: display{Name: name}, Flags: 1 /* PERSISTENT */, Layer: layer4, SubLayer: subkey, Count: uint32(len(conditions)), Conditions: &conditions[0], Action: action{Type: 0x1001 /* BLOCK */}}
+	if rule.Permit {
+		f.Weight = value{Type: 1 /* UINT8 */, Data: 14}
+	} else {
+		f.Weight = value{Type: 1 /* UINT8 */, Data: 8}
+	}
+	if rule.Permit {
+		f.Action.Type = 0x1002 // Soft permit.
+	}
+	if rule.Application {
+		f.SubLayer = appSubkey
+	}
+	var weight uint64
+	if rule.Overlay {
+		f.SubLayer = overlaySubkey
+		weight = uint64(rule.Destination.Bits()) * 2
+		if rule.Permit {
+			weight++
+		}
+		pin.Pin(&weight)
+		f.Weight = value{Type: 4 /* UINT64 pointer */, Data: uintptr(unsafe.Pointer(&weight))}
+	}
 	if rule.IPv6 {
 		f.Layer = layer6
 	}
@@ -203,4 +266,38 @@ func add(engine windows.Handle, slot int, rule Rule, name *uint16) error {
 	runtime.KeepAlive(application)
 	runtime.KeepAlive(rule)
 	return check("安装阻断规则", code)
+}
+
+func applicationID(filename string) (*blob, error) {
+	path, err := windows.UTF16PtrFromString(filename)
+	if err != nil {
+		return nil, err
+	}
+	var id *blob
+	code, _, _ := appID.Call(uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&id)))
+	runtime.KeepAlive(path)
+	return id, check("读取程序标识", code)
+}
+
+// WFP consumes these native address-and-mask layouts synchronously.
+func appendNetworkConditions(conditions []condition, prefix netip.Prefix, luid *uint64, pin *runtime.Pinner) []condition {
+	if *luid != 0 {
+		pin.Pin(luid)
+		conditions = append(conditions, condition{Key: fieldInterface, Value: value{Type: 4 /* UINT64 pointer */, Data: uintptr(unsafe.Pointer(luid))}})
+	}
+	if !prefix.IsValid() {
+		return conditions
+	}
+	if prefix.Addr().Is4() {
+		address := prefix.Addr().As4()
+		mask := [2]uint32{binary.BigEndian.Uint32(address[:]), ^uint32(0) << (32 - prefix.Bits())}
+		pin.Pin(&mask)
+		return append(conditions, condition{Key: fieldRemoteIP, Value: value{Type: 0x100 /* FWP_V4_ADDR_MASK */, Data: uintptr(unsafe.Pointer(&mask))}})
+	}
+	mask := struct {
+		Address [16]byte
+		Length  uint8
+	}{prefix.Addr().As16(), uint8(prefix.Bits())}
+	pin.Pin(&mask)
+	return append(conditions, condition{Key: fieldRemoteIP, Value: value{Type: 0x101 /* FWP_V6_ADDR_MASK */, Data: uintptr(unsafe.Pointer(&mask))}})
 }

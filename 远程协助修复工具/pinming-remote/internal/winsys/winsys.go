@@ -3,6 +3,7 @@
 package winsys
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -10,51 +11,121 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
 	"pinming-remote/internal/gbk"
 )
+
+// StandaloneMeshInstalled checks the uninstall registration shared by the
+// stable and test editions of the independent XT Mesh Helper.
+func StandaloneMeshInstalled() bool {
+	const uninstallKey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\{9B3D7E52-4C18-4F6A-8D2E-61A7C0F59E34}_is1`
+	for _, root := range []registry.Key{registry.LOCAL_MACHINE, registry.CURRENT_USER} {
+		for _, view := range []uint32{registry.WOW64_64KEY, registry.WOW64_32KEY} {
+			key, err := registry.OpenKey(root, uninstallKey, registry.QUERY_VALUE|view)
+			if err == nil {
+				key.Close()
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ServiceImage resolves the actual running service process, not a program
+// name on PATH or a user-provided executable path.
+func ServiceImage(name string) (string, error) {
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseServiceHandle(manager)
+	serviceName, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return "", err
+	}
+	service, err := windows.OpenService(manager, serviceName, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseServiceHandle(service)
+	var status windows.SERVICE_STATUS_PROCESS
+	var needed uint32
+	if err := windows.QueryServiceStatusEx(service, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&status)), uint32(unsafe.Sizeof(status)), &needed); err != nil {
+		return "", err
+	}
+	if status.CurrentState != windows.SERVICE_RUNNING || status.ProcessId == 0 || status.ServiceType&windows.SERVICE_WIN32_OWN_PROCESS == 0 {
+		return "", fmt.Errorf("服务 %s 没有独立的运行进程", name)
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, status.ProcessId)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(process)
+	buffer := make([]uint16, 32768)
+	size := uint32(len(buffer))
+	if err := windows.QueryFullProcessImageName(process, 0, &buffer[0], &size); err != nil {
+		return "", err
+	}
+	pid := status.ProcessId
+	if err := windows.QueryServiceStatusEx(service, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&status)), uint32(unsafe.Sizeof(status)), &needed); err != nil {
+		return "", err
+	}
+	if status.CurrentState != windows.SERVICE_RUNNING || status.ProcessId != pid {
+		return "", fmt.Errorf("服务 %s 正在切换进程", name)
+	}
+	return windows.UTF16ToString(buffer[:size]), nil
+}
 
 // ServiceStatus 查询 Windows 服务状态，返回 .NET ServiceControllerStatus
 // 风格的字符串（Running/Stopped/...）；服务不存在返回 ("", false)。
 // 只申请 QUERY_STATUS 权限，非管理员也能查。
 func ServiceStatus(name string) (string, bool) {
+	state, err := QueryServiceStatus(name)
+	return state, err == nil
+}
+
+// QueryServiceStatus keeps the Windows error so callers can distinguish a
+// missing service from one whose state could not be read.
+func QueryServiceStatus(name string) (string, error) {
 	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	defer windows.CloseServiceHandle(m)
 	n, err := windows.UTF16PtrFromString(name)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	s, err := windows.OpenService(m, n, windows.SERVICE_QUERY_STATUS)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	defer windows.CloseServiceHandle(s)
 	var st windows.SERVICE_STATUS
 	if err := windows.QueryServiceStatus(s, &st); err != nil {
-		return "", false
+		return "", err
 	}
 	switch st.CurrentState {
 	case windows.SERVICE_RUNNING:
-		return "Running", true
+		return "Running", nil
 	case windows.SERVICE_STOPPED:
-		return "Stopped", true
+		return "Stopped", nil
 	case windows.SERVICE_START_PENDING:
-		return "StartPending", true
+		return "StartPending", nil
 	case windows.SERVICE_STOP_PENDING:
-		return "StopPending", true
+		return "StopPending", nil
 	case windows.SERVICE_PAUSED:
-		return "Paused", true
+		return "Paused", nil
 	case windows.SERVICE_PAUSE_PENDING:
-		return "PausePending", true
+		return "PausePending", nil
 	case windows.SERVICE_CONTINUE_PENDING:
-		return "ContinuePending", true
+		return "ContinuePending", nil
 	}
-	return "Unknown", true
+	return "Unknown", nil
 }
 
 // TestTCP 探测 TCP 端口是否可连。

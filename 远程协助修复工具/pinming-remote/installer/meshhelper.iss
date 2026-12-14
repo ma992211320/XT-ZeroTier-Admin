@@ -76,7 +76,7 @@ Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"
 ; 后台：登录时以最高权限运行（不弹管理员确认），按网站上的选择切换出口路由
 Filename: "{sys}\schtasks.exe"; \
   Parameters: "/Create /F /TN XTMeshHelperWatch /SC ONLOGON /RL HIGHEST /TR ""\""{app}\{#MyAppExeName}\"" --watch"""; \
-  Flags: runhidden waituntilterminated
+  Flags: runhidden waituntilterminated; AfterInstall: ConfigureWatchRecovery
 Filename: "{sys}\schtasks.exe"; Parameters: "/Run /TN XTMeshHelperWatch"; Flags: runhidden waituntilterminated
 ; 以普通用户身份打开，登录状态存在该用户目录下；静默更新时也会自动重新打开
 Filename: "{app}\{#MyAppExeName}"; Description: "立即打开 {#MyAppName}"; \
@@ -99,9 +99,32 @@ Filename: "{cmd}"; Parameters: "/C taskkill /f /im XTMeshCore.exe"; \
 Type: filesandordirs; Name: "{userappdata}\XTMeshHelper"; Check: CanDeleteMeshData
 
 [Code]
+procedure ConfigureWatchRecovery;
+var
+  Params: String;
+  ResultCode: Integer;
+begin
+  Params := '-NoLogo -NoProfile -NonInteractive -Command "' +
+    '$ErrorActionPreference = ''Stop''; ' +
+    '$task = Get-ScheduledTask -TaskName ''XTMeshHelperWatch'' -TaskPath ''\''; ' +
+    '$settings = $task.Settings; ' +
+    '$settings.ExecutionTimeLimit = ''PT0S''; ' +
+    '$settings.DisallowStartIfOnBatteries = $false; ' +
+    '$settings.StopIfGoingOnBatteries = $false; ' +
+    '$settings.RestartCount = 3; ' +
+    '$settings.RestartInterval = ''PT1M''; ' +
+    'Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Settings $settings | Out-Null"';
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '',
+      SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log('Unable to start PowerShell to configure XTMeshHelperWatch recovery: ' + IntToStr(ResultCode))
+  else if ResultCode <> 0 then
+    Log('Unable to configure XTMeshHelperWatch recovery: PowerShell exit ' + IntToStr(ResultCode));
+end;
+
 function CanDeleteMeshData: Boolean;
 begin
   Result := not FileExists(ExpandConstant('{userappdata}\XTMeshHelper\dns-recovery.json'))
+    and not FileExists(ExpandConstant('{userappdata}\XTMeshHelper\transport-routes.json'))
     and not FileExists(ExpandConstant('{userappdata}\XTMeshHelper\clash-recovery.json'))
     and not FileExists(ExpandConstant('{userappdata}\XTMeshHelper\timezone-recovery.json'));
 end;
@@ -168,6 +191,8 @@ var
   ResultCode: Integer;
 begin
   Result := '';
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN XTMeshHelperWatch', '',
+       SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{cmd}'), '/C taskkill /f /im {#MyAppExeName}', '',
        SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{cmd}'), '/C taskkill /f /im XTMeshCore.exe', '',

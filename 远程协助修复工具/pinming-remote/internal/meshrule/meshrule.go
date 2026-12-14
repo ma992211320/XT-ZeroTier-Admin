@@ -14,9 +14,12 @@
 package meshrule
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"pinming-remote/internal/meshtunaddr"
 	"regexp"
 	"sort"
@@ -39,10 +42,19 @@ type Settings struct {
 	DisableClashCoordination bool                `json:"disableClashCoordination,omitempty"`
 	DNSProtection            bool                `json:"dnsProtection,omitempty"`
 	FollowExitTimeZone       bool                `json:"followExitTimeZone,omitempty"`
+	FollowExitLanguage       bool                `json:"followExitLanguage,omitempty"`
+	FollowBrowserLanguage    string              `json:"followBrowserLanguage,omitempty"`
 	Mode                     string              `json:"mode"`
 	Items                    []string            `json:"items"` // 指定网站模式：每行一个域名或 IP 段
 	Applications             []ApplicationPolicy `json:"applications,omitempty"`
 	AppPreviousMode          string              `json:"appPreviousMode,omitempty"`
+}
+
+// ZeroTierDNS is one explicitly enabled managed DNS suffix and its local adapter.
+type ZeroTierDNS struct {
+	Domain    string
+	Interface string
+	Servers   []netip.Addr
 }
 
 // Options 生成配置所需的本机情况。
@@ -50,13 +62,20 @@ type Options struct {
 	FakeIPRange        string // Windows: selected reserved pool also determines TUN IPv4
 	DisableDNSListener bool   // Windows TUN supplies DNS internally; no OS port 53 bind
 	WindowsDNS         bool   // Windows local port 53 plus journaled adapter DNS takeover
+	WindowsIPv6Guard   bool   // XT owns WFP IPv6 filtering for this protected core session
+	ZeroTierDNS        []ZeroTierDNS
+	RegionalDNS        netip.AddrPort // TCP inside the selected ZeroTier exit tunnel
 	Settings
-	ExitIface  string   // 出口所在的本机 ZeroTier 网卡名，如 "ZeroTier One [1111111111000001]"
+	ExitIface  string   // 出口所在的本机 ZeroTier 网卡名，如 "ZeroTier One [aabbccdd02d2e5cc]"
 	Exclude    []string // 不进虚拟网卡的网段：ZeroTier 网段、内网
 	Controller string   // 内核管理接口，如 127.0.0.1:19190
 	Secret     string
 	SelfDomain string   // 本站域名，永远直连
 	SelfIPs    []string // 本站真实 IPv4：不进虚拟网卡，内核重启时助手和网站的连接不断
+	// TransportIPs is a stable per-core-session seed of ZeroTier physical
+	// endpoints. Exclude these before the TUN is created; dynamic endpoints are
+	// maintained by the Windows transport route manager without restarting TUN.
+	TransportIPs []string
 	// ExcludeUIDs Linux：这些用户的流量不进虚拟网卡（如 zerotier-one 运行用户，免得隧道绕进自己）
 	ExcludeUIDs []int
 	// Stack 虚拟网卡协议栈，默认 mixed。Linux 服务器用 gvisor：mixed 的 TCP 走系统协议栈，
@@ -70,6 +89,11 @@ type Options struct {
 
 // cloudInternal 云厂商内网域名：公共 DNS 查不到，交给本机原来的 DNS。
 var cloudInternal = []string{"+.tencentyun.com", "+.tencentyun.cn", "+.aliyuncs.com", "+.myhuaweicloud.com", "+.internal"}
+
+//go:embed domestic-direct.txt
+var domesticDirectList string
+
+var domesticDirectDomains = strings.Fields(domesticDirectList)
 
 // RuleSets 智能分流用到的规则集（与 Loyalsoldier/clash-rules 同名同格式），按匹配顺序排列。
 // 本站 scripts/update-mesh-rules.sh 每天镜像这些文件，安装包里也带一份首次使用。
@@ -181,11 +205,25 @@ func Config(o Options) ([]byte, error) {
 		}
 	}
 	for _, n := range o.Exclude {
+		rule := "IP-CIDR,"
+		if strings.Contains(n, ":") {
+			rule = "IP-CIDR6,"
+		}
+		rules = append(rules, rule+n+",DIRECT,no-resolve")
+	}
+	transport := transportPrefixes(o.TransportIPs)
+	for _, n := range transport {
 		rules = append(rules, "IP-CIDR,"+n+",DIRECT,no-resolve")
 	}
 
 	dnsPolicy := map[string][]string{}
 	exitDNS := []string{"https://1.1.1.1/dns-query#" + ExitProxy, "https://8.8.8.8/dns-query#" + ExitProxy}
+	if o.RegionalDNS.IsValid() {
+		if !o.WindowsDNS || !o.RegionalDNS.Addr().Is4() || !o.RegionalDNS.Addr().IsPrivate() || o.RegionalDNS.Port() < 1024 {
+			return nil, errors.New("出口递归 DNS 地址无效")
+		}
+		exitDNS = []string{"tcp://" + o.RegionalDNS.String() + "#" + ExitProxy}
+	}
 	providers := map[string]any{}
 	switch o.Mode {
 	case ModeGlobalDNS:
@@ -200,6 +238,9 @@ func Config(o Options) ([]byte, error) {
 		}
 		for _, c := range cidrs {
 			rules = append(rules, "IP-CIDR,"+c+","+ExitProxy+",no-resolve")
+		}
+		for _, d := range domesticDirectDomains {
+			rules = append(rules, "DOMAIN-SUFFIX,"+d+",DIRECT")
 		}
 		for _, rs := range RuleSets {
 			providers[rs.Name] = map[string]any{
@@ -221,11 +262,17 @@ func Config(o Options) ([]byte, error) {
 		for _, d := range domains {
 			dnsPolicy["+."+d] = exitDNS
 		}
+		addDomesticDirectDNS(dnsPolicy)
 	case ModeApps:
 		if len(o.Applications) == 0 {
 			return nil, errors.New("请至少启用一个应用策略")
 		}
-		rules = append(rules, "MATCH,DIRECT")
+		if o.WindowsDNS && ProtectsClaude(o.Applications) {
+			// Unattributed TUN connections must not bypass the chosen exit.
+			rules = append(rules, "PROCESS-PATH-REGEX,.+,DIRECT", "MATCH,"+ExitProxy)
+		} else {
+			rules = append(rules, "MATCH,DIRECT")
+		}
 	case ModeList:
 		for _, d := range domains {
 			rules = append(rules, "DOMAIN-SUFFIX,"+d+","+ExitProxy)
@@ -242,6 +289,7 @@ func Config(o Options) ([]byte, error) {
 		stack = "mixed"
 	}
 	exclude := append([]string{}, o.Exclude...)
+	exclude = append(exclude, transport...)
 	for _, ip := range o.SelfIPs {
 		if p := net.ParseIP(ip); p != nil && p.To4() != nil {
 			exclude = append(exclude, p.To4().String()+"/32")
@@ -285,7 +333,7 @@ func Config(o Options) ([]byte, error) {
 			"device":                "XTMesh",
 			"auto-route":            true,
 			"auto-detect-interface": true,
-			"strict-route":          len(o.Applications) > 0 || o.WindowsDNS,
+			"strict-route":          (len(o.Applications) > 0 || o.WindowsDNS) && !(o.WindowsDNS && o.WindowsIPv6Guard),
 			"dns-hijack":            []string{"any:53", "tcp://any:53"},
 			"route-exclude-address": exclude,
 		},
@@ -313,12 +361,32 @@ func Config(o Options) ([]byte, error) {
 		// lookup on the physical network; anything not known to be domestic resolves
 		// through the selected exit.
 		dns := cfg["dns"].(map[string]any)
-		dns["nameserver"], dns["default-nameserver"] = exitDNS, []string{"1.1.1.1", "8.8.8.8"}
-		dns["nameserver-policy"] = protectedDNSPolicy(o, domains, exitDNS)
+		dns["nameserver"], dns["default-nameserver"] = exitDNS, exitDNS
+		policy := protectedDNSPolicy(o, domains, exitDNS)
 		if o.WindowsDNS {
 			dns["listen"] = ""
-			dns["fake-ip-filter"] = append(fakeFilter, "+.xt-dns-probe.invalid", "+.zerotier.com", "+.zerotier.net")
+			fakeFilter = append(fakeFilter, "+.xt-dns-probe.invalid", "+.zerotier.com", "+.zerotier.net")
+			proxies := cfg["proxies"].([]map[string]any)
+			for i, network := range o.ZeroTierDNS {
+				key := "+." + network.Domain
+				fakeFilter = append(fakeFilter, key)
+				if len(network.Servers) == 0 || network.Interface == "" {
+					policy[key] = []string{"rcode://server_failure"}
+					continue
+				}
+				name := fmt.Sprintf("zt-dns-%d", i)
+				proxies = append(proxies, map[string]any{"name": name, "type": "direct", "udp": true, "interface-name": network.Interface})
+				servers := make([]string, 0, len(network.Servers)*2)
+				for _, server := range network.Servers {
+					addr := netip.AddrPortFrom(server, 53).String()
+					servers = append(servers, "udp://"+addr+"#"+name, "tcp://"+addr+"#"+name)
+				}
+				policy[key] = servers
+			}
+			cfg["proxies"] = proxies
+			dns["fake-ip-filter"] = fakeFilter
 		}
+		dns["nameserver-policy"] = policy
 		cfg["log-level"] = "info"
 	}
 	if o.DisableDNSListener {
@@ -340,6 +408,29 @@ func Config(o Options) ([]byte, error) {
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
+// Transport inputs must never broaden TUN exclusions into a default route or
+// a user-supplied network. Each accepted endpoint is one public IPv4 host.
+func transportPrefixes(endpoints []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, value := range endpoints {
+		ip := net.ParseIP(strings.TrimSpace(value)).To4()
+		if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+			ip.IsLinkLocalUnicast() || ip[0] == 0 || ip[0] >= 240 ||
+			(ip[0] == 100 && ip[1]&0xc0 == 64) ||
+			(ip[0] == 198 && (ip[1] == 18 || ip[1] == 19)) {
+			continue
+		}
+		prefix := ip.String() + "/32"
+		if !seen[prefix] {
+			seen[prefix] = true
+			out = append(out, prefix)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // domesticDNS is reached without the exit. Protected Windows DNS blocks plaintext
 // port 53, so these must stay DoH endpoints.
 var domesticDNS = []string{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"}
@@ -351,7 +442,7 @@ var domesticDNS = []string{"https://223.5.5.5/dns-query", "https://1.12.12.12/dn
 // protection send traffic of any domain through the exit, so every lookup stays there.
 func protectedDNSPolicy(o Options, domains []string, exitDNS []string) map[string][]string {
 	policy := map[string][]string{}
-	if len(o.Applications) > 0 || (o.Mode != ModeSmart && o.Mode != ModeList) {
+	if o.RegionalDNS.IsValid() || len(o.Applications) > 0 || (o.Mode != ModeSmart && o.Mode != ModeList) {
 		return policy
 	}
 	// mihomo applies the first matching entry in file order, and encoding/json sorts
@@ -359,9 +450,21 @@ func protectedDNSPolicy(o Options, domains []string, exitDNS []string) map[strin
 	for _, d := range domains {
 		policy["+."+d] = exitDNS
 	}
+	if o.Mode == ModeSmart {
+		addDomesticDirectDNS(policy)
+	}
 	// Not the smart-mode "direct" rule-set: providers finish loading seconds after the
 	// resolver starts answering, and lookups in that window cache exit answers.
 	// geosite is loaded while the configuration is parsed.
 	policy["geosite:cn"] = domesticDNS
 	return policy
+}
+
+func addDomesticDirectDNS(policy map[string][]string) {
+	for _, domain := range domesticDirectDomains {
+		key := "+." + domain
+		if _, configured := policy[key]; !configured {
+			policy[key] = domesticDNS
+		}
+	}
 }

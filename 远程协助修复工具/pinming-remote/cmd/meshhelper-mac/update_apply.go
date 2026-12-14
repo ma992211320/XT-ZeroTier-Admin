@@ -48,10 +48,7 @@ func copyApplication(src, dst string) error {
 			return e
 		}
 		defer in.Close()
-		mode := os.FileMode(0600)
-		if rel == filepath.Join("Contents", "MacOS", "XTMeshHelperMac") {
-			mode = 0755
-		}
+		mode := appFileMode(filepath.ToSlash(rel))
 		out, e := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 		if e != nil {
 			return e
@@ -81,22 +78,37 @@ func prepareUserApp(source, appsDir, version string) (*appSwap, error) {
 	if e != nil {
 		return nil, e
 	}
-	a := &appSwap{target: filepath.Join(appsDir, "XT组网助手.app"), stage: stage, backup: filepath.Join(stage, "previous.app")}
+	a := &appSwap{target: filepath.Join(appsDir, updateAppName), stage: stage, backup: filepath.Join(stage, "previous.app")}
 	good := false
 	defer func() {
 		if !good {
 			_ = os.RemoveAll(stage)
 		}
 	}()
-	newApp := filepath.Join(stage, "XT组网助手.app")
+	newApp := filepath.Join(stage, updateAppName)
 	if e = copyApplication(source, newApp); e != nil {
 		return nil, e
 	}
-	if _, e = command(30*time.Second, "/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "com.xt.meshmac.ui", newApp); e != nil {
+	exe, e := updateExecutable(newApp, version)
+	if e != nil {
 		return nil, e
 	}
-	if _, e = command(10*time.Second, "/usr/bin/codesign", "--verify", "--strict", newApp); e != nil {
-		return nil, e
+	if exe == "XTLauncher" {
+		const developerID = `=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "66V43K97HH"`
+		if _, e = command(20*time.Second, "/usr/bin/codesign", "--verify", "--strict", "-R", developerID+` and identifier "com.xt.meshmac.ui"`, newApp); e != nil {
+			return nil, fmt.Errorf("正式应用的 Developer ID 签名校验失败：%w", e)
+		}
+		if _, e = command(10*time.Second, "/usr/bin/codesign", "--verify", "--strict", "-R", developerID+` and identifier "com.xt.meshmac.helper"`, appExecutable(newApp)); e != nil {
+			return nil, fmt.Errorf("正式后台程序的 Developer ID 签名校验失败：%w", e)
+		}
+	} else if _, e = command(10*time.Second, "/usr/bin/codesign", "--verify", "--strict", newApp); e != nil {
+		// Legacy test packages can still use a local ad-hoc signature.
+		if _, e = command(30*time.Second, "/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "com.xt.meshmac.ui", newApp); e != nil {
+			return nil, e
+		}
+		if _, e = command(10*time.Second, "/usr/bin/codesign", "--verify", "--strict", newApp); e != nil {
+			return nil, e
+		}
 	}
 	output, e := command(8*time.Second, appExecutable(newApp), "--version")
 	if e != nil {
@@ -168,6 +180,24 @@ func currentApp() (string, error) {
 		return "", errors.New("请从完整的 XT组网助手.app 启动")
 	}
 	return app, nil
+}
+
+func runningAppsDir() (string, error) {
+	app, e := currentApp()
+	if e != nil {
+		return "", e
+	}
+	user, e := userAppsDir()
+	if e != nil {
+		return "", e
+	}
+	if app == filepath.Join("/Applications", updateAppName) {
+		return "/Applications", nil
+	}
+	if app == filepath.Join(user, updateAppName) {
+		return user, nil
+	}
+	return "", errors.New("请从应用程序目录打开 XT组网助手，再执行在线更新")
 }
 
 func userAppsDir() (string, error) {

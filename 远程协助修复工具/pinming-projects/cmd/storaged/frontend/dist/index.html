@@ -213,7 +213,7 @@
         <p class="hint">拉人名必须同时有面板地址和「协助端令牌」。令牌在面板后台「协助端令牌」发放。</p>
         <div class="row">
           <label class="lbl">面板地址</label>
-          <input type="text" id="panelBase" class="mid mono" placeholder="https://zero.kj1001.top" spellcheck="false" />
+          <input type="text" id="panelBase" class="mid mono" placeholder="https://panel.example.test" spellcheck="false" />
         </div>
         <div class="row">
           <label class="lbl">面板令牌</label>
@@ -308,6 +308,7 @@
         <button type="button" data-stab="projects">项目 <span class="tab-n" id="projTabN"></span></button>
       </div>
 
+      <p id="projectMirrorScope" class="hint" hidden>项目云端保留会同步每个已登记项目的根目录散文件、分类目录和未登记的子文件夹。同步范围排除软件内部文件、历史版本及共享中位于所有项目目录之外的文件。</p>
       <div id="stab-shares">
       <div class="card">
         <h3>新建共享</h3>
@@ -592,6 +593,40 @@
     </div>
   </div>
 </div>
+<dialog id="syncDetails" aria-labelledby="syncDetailTitle">
+  <header>
+    <div><h3 id="syncDetailTitle">同步明细</h3><p id="syncDetailScope"></p></div>
+    <button type="button" class="btn" id="syncDetailClose">关闭</button>
+  </header>
+  <label id="syncDetailProjectField" hidden>项目 <select id="syncDetailProject"></select></label>
+  <section class="sync-counts" aria-labelledby="syncCountTitle">
+    <h4 id="syncCountTitle">文件统计</h4>
+    <dl>
+      <div><dt>已同步</dt><dd id="syncCountSynced">—</dd></div>
+      <div><dt>未同步</dt><dd id="syncCountUnsynced">—</dd></div>
+      <div><dt>待核对</dt><dd id="syncCountChecking">—</dd></div>
+    </dl>
+    <p id="syncCountTransfer" hidden></p>
+    <p id="syncCountNote" role="status"></p>
+  </section>
+  <div class="sync-detail-tools">
+    <label>状态 <select id="syncDetailFilter">
+      <option value="all">全部</option><option value="synced">已同步</option>
+      <option value="unsynced">未同步</option><option value="checking">待核对</option>
+    </select></label>
+    <input type="search" id="syncDetailSearch" placeholder="搜索文件名或相对路径" aria-label="搜索文件名或相对路径" />
+    <button type="button" class="btn" id="syncDetailRefresh">刷新</button>
+  </div>
+  <div id="syncDetailNotice" role="status"></div>
+  <div id="syncDetailList" tabindex="0" aria-label="文件明细">
+    <table><thead><tr><th>相对路径</th><th>同步状态</th><th>大小</th></tr></thead><tbody id="syncDetailRows"></tbody></table>
+  </div>
+  <footer><span id="syncDetailPage"></span>
+    <button type="button" class="btn" id="syncDetailRetry" hidden>重试本页</button>
+    <button type="button" class="btn" id="syncDetailPrev">上一页</button>
+    <button type="button" class="btn" id="syncDetailNext">下一页</button>
+  </footer>
+</dialog>
 <div class="dlg-mask" id="closeMask" hidden>
   <div class="dlg" role="dialog">
     <h3>关闭窗口</h3>

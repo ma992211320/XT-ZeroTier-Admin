@@ -105,7 +105,11 @@ func TestScanCloudSnapshotAndIncompleteSource(t *testing.T) {
 		defer mu.Unlock()
 		switch path.Base(r.URL.Path) {
 		case "begin":
-			assertProgress("scanning")
+			if commits == 0 {
+				assertProgress("scanning")
+			} else {
+				assertProgress("checking")
+			}
 			if req.Identity == "" {
 				t.Error("missing binding")
 			}
@@ -133,7 +137,7 @@ func TestScanCloudSnapshotAndIncompleteSource(t *testing.T) {
 				breakAfterEntries = false
 			}
 		case "commit":
-			assertProgress("verifying")
+			assertProgress("publishing")
 			if req.Count == nil || *req.Count != len(rows) {
 				t.Errorf("incorrect commit count: %v; actual %d", req.Count, len(rows))
 			}
@@ -887,7 +891,7 @@ func TestScanCloudMenuInShareTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{`data-act="scancloud"`, "SetScanCloudRetain", "正在同步到云端", "refreshScanCloud"} {
+	for _, s := range []string{`data-act="scancloud"`, "SetScanCloudRetain", "含目录和复用文件", "等待网站确认", "refreshScanCloud"} {
 		if !bytes.Contains(data, []byte(s)) {
 			t.Error(s)
 		}

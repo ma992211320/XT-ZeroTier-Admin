@@ -22,6 +22,6 @@
 
 1.1.2 的内存优化包括轻量状态接口、按需加载升级/TTYD 模块、复用 TLS 证书库、空闲线程池回收、大响应流式上传、分流配置按行处理，以及单次读取防火墙配置。4 路后台并发、TTYD、原有请求大小限制及网络自愈保留。[体积和性能测量](../docs/router-plugin-performance.md)区分本机模拟与真机占用。
 
-`python3 build.py --output-dir /tmp/kjrouter-release-1.1.9` 构建架构无关 IPK 和签名清单，不改变公开更新源；省略参数会更新公开发布目录，需站点私钥。生产私钥不在源码和安装包中。测试：`KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.5 python3 ../tests/router_agent_test.py`。
+`python3 build.py --output-dir /tmp/kjrouter-release-1.1.9` 构建架构无关 IPK 和签名清单，不改变公开更新源；省略参数会更新公开发布目录，需站点私钥。生产私钥不在源码和安装包中。测试：`KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.5 python3 ../tests/router/router_agent_test.py`。
 
 不包含固件镜像；插件依赖由目标固件的软件源安装。用户已确认目标 QWRT 可进入远程 TTYD，网络同步可正常应用。正式版工作模式控件显示待升级后确认。旧 beta 需通过软件包页面上传安装正式版一次，后续支持正式渠道在线升级。

@@ -63,8 +63,43 @@ input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .usage-title { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 .usage-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .usage-grid div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.usage-grid .usage-metric { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); }
 .usage-grid span { color: var(--muted); font-size: 12px; }
 .usage-grid b { font-size: 16px; font-variant-numeric: tabular-nums; }
+.traffic-entry { display: block; width: 100%; padding: 0; border: 0; border-radius: 8px; text-align: left; background: transparent; }
+.traffic-entry:hover:not(:disabled) { background: transparent; }
+.traffic-entry:hover .usage-metric { border-color: #83b7e3; background: #f6faff; }
+.traffic-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.traffic-entry-title { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; color: var(--muted); font-size: 12px; }
+.traffic-entry-link { color: var(--accent); }
+.traffic-panel { margin-top: 12px; padding: 12px; border: 1px solid #d6e6f6; border-radius: 8px; background: #fbfdff; }
+.traffic-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.traffic-toolbar h3 { margin-right: auto; font-size: 14px; }
+.traffic-toolbar input { flex: 1 1 190px; max-width: 260px; padding: 5px 8px; }
+.traffic-toolbar select { font: inherit; max-width: 160px; padding: 5px 6px; border: 1px solid #d1d1d1; border-radius: 6px; background: #fff; }
+.traffic-scroll { margin-top: 10px; overflow-x: auto; }
+.traffic-columns, .traffic-program > summary { display: grid; grid-template-columns: minmax(155px, 1.6fr) repeat(4, minmax(80px, 1fr)); align-items: center; gap: 8px; min-width: 560px; padding: 9px 8px; }
+.traffic-columns { font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.traffic-program { min-width: 560px; border-bottom: 1px solid var(--border); }
+.traffic-program > summary { cursor: pointer; list-style: none; background: #fff; font-variant-numeric: tabular-nums; }
+.traffic-program > summary::-webkit-details-marker { display: none; }
+.traffic-program > summary:hover { background: #f0f6fc; }
+.traffic-program > summary > span:not(:first-child), .traffic-columns > span:not(:first-child) { text-align: right; white-space: nowrap; }
+.traffic-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.traffic-name::before { content: '›'; display: inline-block; margin-right: 6px; color: var(--accent); }
+.traffic-program[open] .traffic-name::before { transform: rotate(90deg); }
+.traffic-count { display: block; margin-left: 12px; color: var(--muted); font-size: 11px; }
+.traffic-down { color: var(--accent); font-weight: 600; }
+.traffic-program-body { padding: 10px; background: #f3f7fc; }
+.traffic-path { overflow-wrap: anywhere; color: var(--muted); font-size: 11px; margin-bottom: 8px; }
+.traffic-connections table { width: 100%; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums; }
+.traffic-connections th { text-align: left; font-weight: 500; color: var(--muted); }
+.traffic-connections td, .traffic-connections th { padding: 5px; vertical-align: top; border-bottom: 1px solid #e2e9f2; }
+.traffic-connections td:first-child { max-width: 260px; overflow-wrap: anywhere; }
+.traffic-connections small { display: block; color: var(--muted); }
+.traffic-connections .is-closed { color: var(--muted); }
+.traffic-empty { padding: 16px 0; text-align: center; }
+.traffic-panel .footnote { margin-top: 10px; font-size: 11px; }
 .layout { flex: 1; display: flex; min-height: 0; }
 .side { width: 150px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px; background: var(--card); border-right: 1px solid var(--border); }
 .side .nav { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 6px; color: var(--text); position: relative; }

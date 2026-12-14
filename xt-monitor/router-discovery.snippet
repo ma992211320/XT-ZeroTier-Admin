@@ -1,0 +1,9 @@
+    if request.get('kind') == 'onvif_discovery':
+        import onvif_discovery
+        try:
+            result = onvif_discovery.discover_lan(lan_device(), timeout=4)
+            status = 200
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            result, status = [], 503
+        return {'status': status, 'content_type': 'application/json',
+                'body': base64.b64encode(json.dumps(result, ensure_ascii=True).encode()).decode()}

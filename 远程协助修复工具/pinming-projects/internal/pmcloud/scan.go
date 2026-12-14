@@ -6,8 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net/http"
 	"os"
+	"pinming-projects/internal/cloudio"
 	"strings"
+	"time"
 )
 
 type ScanRetainState struct {
@@ -94,7 +97,13 @@ func (s *Storage) ScanCommit(ctx context.Context, id, snapshot string, count int
 	var r struct {
 		Published bool `json:"published"`
 	}
-	err := s.Call(ctx, "/api/desktop/software/pmcloud/scan/commit", s.with(map[string]any{"share_id": id, "snapshot": snapshot, "entry_count": count}), &r)
+	// Publishing a large manifest includes database validation and collection of
+	// the previous revision. Use a separate deadline for this operation; keep
+	// the transport, cookies, redirects and deadlines of unrelated calls intact.
+	base := s.client()
+	api := s.API
+	api.HTTP = &http.Client{Transport: base.Transport, CheckRedirect: base.CheckRedirect, Jar: base.Jar, Timeout: 5 * time.Minute}
+	err := api.Call(ctx, "/api/desktop/software/pmcloud/scan/commit", s.with(map[string]any{"share_id": id, "snapshot": snapshot, "entry_count": count}), &r)
 	if err == nil && !r.Published {
 		return errors.New("网站未确认发布")
 	}
@@ -107,7 +116,7 @@ func PutScanParts(ctx context.Context, f *os.File, size int64, sha string, p Upl
 	buf := make([]byte, min(size, p.PartSize))
 	return putScanParts(ctx, p, size, sha, func(off int64, n int) ([]byte, error) {
 		b := buf[:n]
-		if _, err := io.ReadFull(io.NewSectionReader(f, off, int64(len(b))), b); err != nil {
+		if _, err := io.ReadFull(cloudio.Reader(ctx, io.NewSectionReader(f, off, int64(len(b)))), b); err != nil {
 			return nil, err
 		}
 		return b, nil

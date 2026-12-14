@@ -83,6 +83,6 @@ $navGroups[] = ['账户', $accountItems];
             <b><?php echo htmlspecialchars($navName); ?></b>
             <small><?php echo $userRole === 'subadmin' && !empty($navInviteCode) ? '邀请码 ' . htmlspecialchars($navInviteCode) : htmlspecialchars($userRoleLabel ?? ''); ?></small>
         </span>
-        <a href="/logout" class="u-icon-btn" aria-label="退出登录" title="退出登录"><i class="bi bi-box-arrow-right"></i></a>
+        <a href="/logout" class="u-logout"><i class="bi bi-box-arrow-right" aria-hidden="true"></i>退出登录</a>
     </div>
 </aside>

@@ -31,7 +31,8 @@ func installFixture(t *testing.T) (string, string, string) {
 }
 
 func TestInstallerDoesNotReplaceWorkingHelperWhenSigningOrExecutionFails(t *testing.T) {
-	for _, failed := range []string{"--remove-signature", "--force", "--verify", "--version"} {
+	// --version 发生在已有有效签名时；其余失败发生在校验不通过、改签本机签名的过程中。
+	for _, failed := range []string{"--version", "--remove-signature", "--force", "--verify"} {
 		t.Run(failed, func(t *testing.T) {
 			staged, plistPath, live := installFixture(t)
 			probeHelper = func(string, string, io.Reader) ([]byte, error) {
@@ -42,7 +43,13 @@ func TestInstallerDoesNotReplaceWorkingHelperWhenSigningOrExecutionFails(t *test
 				if bin == "/bin/launchctl" {
 					t.Fatal("existing job stopped before signature/execution check")
 				}
+				if bin == "/usr/bin/codesign" && args[0] == "--verify" && failed != "--version" {
+					return "", errors.New("signature is not usable outside the bundle")
+				}
 				if len(args) > 0 && args[0] == failed {
+					return "", errors.New("simulated signing/execution rejection")
+				}
+				if bin == staged && failed == "--version" {
 					return "", errors.New("simulated signing/execution rejection")
 				}
 				return "", nil
@@ -63,12 +70,18 @@ func TestInstallerDoesNotReplaceWorkingHelperWhenSigningOrExecutionFails(t *test
 func TestStandaloneSigningAndActivationOrder(t *testing.T) {
 	staged, plistPath, live := installFixture(t)
 	var events []string
+	verified := false
+	printed := false
 	command = func(_ time.Duration, bin string, args ...string) (string, error) {
 		if bin == "/usr/bin/codesign" {
 			if args[len(args)-1] != staged {
 				t.Fatal("UI bundle must not be re-signed")
 			}
 			events = append(events, args[0])
+			if args[0] == "--verify" && !verified {
+				verified = true
+				return "", errors.New("bundle signature cannot be copied out")
+			}
 			if args[0] == "--force" && !strings.Contains(strings.Join(args, " "), "--identifier com.xt.meshmac.helper") {
 				t.Fatal("missing standalone identity")
 			}
@@ -76,6 +89,12 @@ func TestStandaloneSigningAndActivationOrder(t *testing.T) {
 			events = append(events, "execute")
 		} else if bin == "/bin/launchctl" {
 			events = append(events, args[0])
+			if args[0] == "print" {
+				if printed {
+					return "Could not find service", errors.New("job removed")
+				}
+				printed = true
+			}
 		}
 		return "", nil
 	}
@@ -87,9 +106,41 @@ func TestStandaloneSigningAndActivationOrder(t *testing.T) {
 	if err := installStagedHelper(staged, 501, plistPath); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"--display", "--remove-signature", "--force", "--verify", "execute", "GET /state", "POST /shutdown", "bootout", "bootstrap", "ready"}
+	want := []string{"--verify", "--display", "--remove-signature", "--force", "--verify", "execute", "GET /state", "POST /shutdown", "bootout", "print", "print", "bootstrap", "ready"}
 	if !reflect.DeepEqual(events, want) {
 		t.Fatalf("unsafe order: %v", events)
+	}
+	if b, _ := os.ReadFile(live); string(b) != "new helper" {
+		t.Fatal("new helper not activated")
+	}
+}
+
+func TestValidSignatureIsInstalledWithoutReplacingIt(t *testing.T) {
+	staged, plistPath, live := installFixture(t)
+	var events []string
+	command = func(_ time.Duration, bin string, args ...string) (string, error) {
+		if bin == "/usr/bin/codesign" {
+			events = append(events, args[0])
+			if args[0] == "--force" || args[0] == "--remove-signature" {
+				t.Fatal("valid signature must be kept")
+			}
+		} else if bin == staged {
+			events = append(events, "execute")
+		} else if bin == "/bin/launchctl" {
+			events = append(events, args[0])
+			if args[0] == "print" {
+				return "Could not find service", errors.New("job removed")
+			}
+		}
+		return "", nil
+	}
+	probeHelper = func(string, string, io.Reader) ([]byte, error) { return []byte(`{}`), nil }
+	awaitHelper = func() error { return nil }
+	if err := installStagedHelper(staged, 501, plistPath); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(events[:2], []string{"--verify", "execute"}) {
+		t.Fatalf("signature was not preserved: %v", events)
 	}
 	if b, _ := os.ReadFile(live); string(b) != "new helper" {
 		t.Fatal("new helper not activated")
@@ -146,6 +197,9 @@ func TestInstallerRestoresOldBinaryAndConfigurationWhenNewServiceFails(t *testin
 			probeHelper = func(string, string, io.Reader) ([]byte, error) { return nil, errors.New("service was unavailable") }
 			var bootstrappedOld bool
 			command = func(_ time.Duration, bin string, args ...string) (string, error) {
+				if bin == "/bin/launchctl" && args[0] == "print" {
+					return "Could not find service", errors.New("job removed")
+				}
 				if bin == "/bin/launchctl" && args[0] == "bootstrap" {
 					b, _ := os.ReadFile(live)
 					if string(b) == "working helper" {

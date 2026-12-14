@@ -88,7 +88,7 @@ func SanitizeName(name string) (string, error) {
 		return "", ErrBadName
 	}
 	// 系统目录不可占用
-	if s == SysDir {
+	if s == SysDir || IsCopyTemp(s) {
 		return "", ErrReservedName
 	}
 	return s, nil

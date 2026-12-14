@@ -28,7 +28,7 @@ cd "$STAGE"
 "$GO_BIN" test ./internal/meshagent ./internal/meshroute ./internal/meshrule ./cmd/xtmesh
 (cd cmd/meshhelper && "$WINRES_BIN" make --arch amd64 --product-version "$VER" --file-version "$VER.0")
 mkdir "$STAGE/package"
-GOOS=windows GOARCH=amd64 "$GO_BIN" build -tags desktop,production -ldflags="-w -s -H windowsgui -X main.AppVersion=$VER" -o "$STAGE/package/XTMeshHelper.exe" ./cmd/meshhelper
+GOOS=windows GOARCH=amd64 "$GO_BIN" build -tags desktop,production -ldflags="-w -s -H windowsgui -X pinming-remote/internal/meshdesk.AppVersion=$VER" -o "$STAGE/package/XTMeshHelper.exe" ./cmd/meshhelper
 python3 - "$ROOT" "$STAGE" "$XT_PACKAGE_DIR" "$VER" <<'PY'
 import hashlib, sys, zipfile, os
 from pathlib import Path

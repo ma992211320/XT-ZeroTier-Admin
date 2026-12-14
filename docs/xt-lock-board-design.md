@@ -13,11 +13,11 @@
 | 锁主机 Agent | HTTP 7810，`/health`、`/status`、`/lockinfo`，无令牌，只允许本机和 ZeroTier 网段访问 | `pinming-remote/cmd/agent/main.go`、`access.go` |
 | 授权数据 | `/lockinfo` 返回锁号、硬件号、每个软件的 `used/total/available/expire`、会话客户端（机器名、最后活动），以及 `liveOnline`（锁服务 TCP 连接的实时 IP 和机器名） | `pinming-remote/internal/model/model.go` |
 | 服务状态 | `/status` 返回 PMNetService 状态、进程、7799/7800 监听、ZeroTier 状态 | `pinming-remote/internal/lockhost/status.go` |
-| IP 对应到人 | `GET /api/networks/{nwid}/ip-names`，取绑定账号的用户名，否则成员备注名 | `app/services/MemberIpNameService.php` |
-| 平台租用锁 | 示例网络 `1111111111000001`，锁主机 `192.168.42.41:7800`；租用就是给 ZeroTier 成员授权 | `app/services/LockLeaseService.php`、`cmd/lockhelper/api.go` |
-| 通知 | 企业微信 webhook（`network_notifications`，只发管理员群）；站内通知 `notifications`；SMTP 邮件 | `app/services/NotificationService.php`、`CronRunner.php` |
+| IP 对应到人 | `GET /api/networks/{nwid}/ip-names`，取绑定账号的用户名，否则成员备注名 | `app/modules/assist/services/MemberIpNameService.php` |
+| 平台租用锁 | 示例网络 `1111111111000001`，锁主机 `192.168.54.41:7800`；租用就是给 ZeroTier 成员授权 | `app/modules/membership/services/LockLeaseService.php`、`cmd/lockhelper/api.go` |
+| 通知 | 企业微信 webhook（`network_notifications`，只发管理员群）；站内通知 `notifications`；SMTP 邮件 | `app/common/services/NotificationService.php`、`CronRunner.php` |
 
-示例部署中，网站服务器在同一个 ZeroTier 网段（192.168.42.62），`GET http://192.168.42.41:7810/health` 返回 200。第一期不改 Agent 就能由网站采集。
+示例部署中，网站服务器在同一个 ZeroTier 网段（192.168.54.12），`GET http://192.168.54.41:7810/health` 返回 200。第一期不改 Agent 就能由网站采集。
 
 数据精度限制，界面必须写明：
 

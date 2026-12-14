@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"pinming-projects/internal/cloudio"
 	"strconv"
 	"strings"
 	"time"
@@ -145,7 +146,7 @@ func PutParts(ctx context.Context, path string, size int64, plan UploadPlan, onB
 			return err
 		}
 		n := partLen(p.N)
-		if _, err := f.ReadAt(buf[:n], int64(p.N-1)*plan.PartSize); err != nil && !(errors.Is(err, io.EOF) && n == 0) {
+		if _, err := io.ReadFull(cloudio.Reader(ctx, io.NewSectionReader(f, int64(p.N-1)*plan.PartSize, n)), buf[:n]); err != nil && !(errors.Is(err, io.EOF) && n == 0) {
 			return fmt.Errorf("读文件失败: %w", err)
 		}
 		if err := putPart(ctx, p.URL, buf[:n]); err != nil {
@@ -172,7 +173,11 @@ func putPart(ctx context.Context, url string, data []byte) error {
 			case <-time.After(time.Duration(attempt*attempt) * 2 * time.Second):
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(data))
+		bodyReader := cloudio.Reader(ctx, bytes.NewReader(data))
+		if len(data) == 0 {
+			bodyReader = http.NoBody
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bodyReader)
 		if err != nil {
 			return err
 		}

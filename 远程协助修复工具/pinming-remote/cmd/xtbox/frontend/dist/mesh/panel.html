@@ -1,0 +1,227 @@
+<header class="top">
+  <div class="brand"><strong>组网</strong><span>出口、分流和防护</span></div>
+  <div class="who" id="who" hidden><span id="whoName"></span><button class="sm" id="refreshBtn">刷新</button></div>
+</header>
+
+<div class="update" id="updateBar" hidden><span id="updateText"></span><span id="updatePct"></span><button class="primary sm" id="updateBtn">立即更新</button><button class="sm" id="updateLater">稍后</button></div>
+<div class="layout">
+<nav class="side" id="side" hidden aria-label="页面">
+  <button class="nav is-on" data-page="exit"><span class="ico">⇄</span>本机出口</button>
+  <div class="nav-label">出口设置</div>
+  <button class="nav" data-page="routing"><span class="ico">≋</span>分流规则</button>
+  <button class="nav" data-page="protection"><span class="ico">◇</span>网络防护</button>
+  <button class="nav" data-page="apps"><span class="ico">▣</span>应用保护</button>
+  <button class="nav" data-page="diagnostics"><span class="ico">⌕</span>检查与诊断</button>
+  <div class="nav-label">网络与工具</div>
+  <button class="nav" data-page="nets"><span class="ico">▦</span>我的网络</button>
+  <button class="nav" data-page="zt"><span class="ico">◎</span>ZeroTier</button>
+  <button class="nav" data-page="unlock"><span class="ico">◈</span>解锁测试</button>
+  <div class="side-foot" id="sideVer"></div>
+</nav>
+<main>
+  <section class="card" id="meshAccountCard">
+    <div class="head"><h2 id="meshAccountTitle">正在连接组网服务…</h2></div>
+    <p class="muted" id="meshAccountStatus" role="status">正在使用当前 XT盒子账号连接。</p>
+    <div class="actions">
+      <button class="primary" type="button" id="meshAccountRetry" hidden>重试连接</button>
+      <button class="primary" type="button" id="meshAccountOpen" hidden>前往个人中心</button>
+    </div>
+  </section>
+
+  <div id="steps" hidden>
+    <div class="card notice" id="meshOverviewNotice" data-state="error" hidden>
+      <div role="status">
+        <strong>组网配置暂时无法读取</strong>
+        <p id="meshOverviewMessage"></p>
+      </div>
+      <div class="actions"><button class="sm" type="button" id="meshOverviewRetry">重试读取</button></div>
+    </div>
+    <div id="applyProgress" class="notice" role="status" hidden></div>
+    <div id="localeReloginNotice" class="notice" role="status" hidden></div>
+    <section class="card" data-page="exit">
+      <div class="head"><h2>本机出口</h2><span class="pill" id="exitPill">检测中</span><button class="sm" id="applyBtn" title="马上唤醒后台，重新检查当前配置">重新应用</button></div>
+      <div class="pick" id="exitPick" hidden>
+        <label for="exitSelect">选择出口</label>
+        <select id="exitSelect" title="选择后自动应用，无需再次保存"></select>
+        <span class="lat" id="exitLat"></span>
+        <button class="sm" id="pingBtn" title="重新测所有出口的延迟">测延迟</button>
+      </div>
+      <dl class="exit-now" id="exitNow"><dt>当前</dt><dd class="muted">正在读取…</dd></dl>
+      <div class="overview-links">
+        <button class="overview-link" data-open-page="routing"><span>分流规则</span><b id="overviewMode">读取中</b><i>›</i></button>
+        <button class="overview-link" data-open-page="protection" data-protection-view="dns"><span>DNS 防护</span><b id="overviewDNS">读取中</b><i>›</i></button>
+        <button class="overview-link" data-open-page="apps"><span>应用保护</span><b id="overviewApps">读取中</b><i>›</i></button>
+        <button class="overview-link" data-open-page="protection" data-protection-view="timezone"><span>时区跟随</span><b id="overviewTimeZone">读取中</b><i>›</i></button>
+      </div>
+      <div class="usage" id="speedBox" hidden>
+        <button class="traffic-entry" id="trafficToggle" type="button" aria-expanded="false" aria-controls="programTrafficPanel">
+          <span class="traffic-entry-title"><span>实时速度 <span class="muted">每秒更新</span></span><span class="traffic-entry-link">查看程序流量 <span id="trafficArrow" aria-hidden="true">⌄</span></span></span>
+          <span class="usage-grid">
+            <span class="usage-metric"><span>上传</span><b id="speedUp">—</b></span>
+            <span class="usage-metric"><span>下载</span><b id="speedDown">—</b></span>
+            <span class="usage-metric"><span>合计</span><b id="speedTotal">—</b></span>
+          </span>
+        </button>
+        <section class="traffic-panel" id="programTrafficPanel" aria-label="程序流量" hidden>
+          <div class="traffic-toolbar"><h3>程序流量</h3><input id="trafficSearch" type="search" placeholder="搜索程序、域名或 IP" aria-label="搜索程序、域名或 IP"><select id="trafficSort" aria-label="程序流量排序"><option value="down">按下载速度</option><option value="up">按上传速度</option><option value="download">按累计下载</option><option value="upload">按累计上传</option></select></div>
+          <p class="muted" id="trafficSummary" role="status">正在读取程序流量…</p>
+          <div class="traffic-scroll" id="trafficTable" hidden>
+            <div class="traffic-columns" aria-hidden="true"><span>程序 / 活动连接</span><span>上传速度</span><span>下载速度</span><span>累计上传</span><span>累计下载</span></div>
+            <div id="trafficPrograms"></div>
+          </div>
+          <p class="muted traffic-empty" id="trafficEmpty" hidden></p>
+          <p class="footnote">累计为已采集连接的流量，包含直连和出口连接，短连接可能遗漏。助手或连接服务重启后重新记录。点开程序可查看访问地址、连接流量和程序位置。</p>
+        </section>
+      </div>
+      <div class="quota" id="quotaBox" hidden>
+        <span id="quotaText"></span>
+        <button class="sm primary" id="buyBtn">购买流量</button>
+      </div>
+      <details class="monthly" id="meshMonthlyUsage"><summary>本月流量明细</summary>
+      <div class="usage">
+        <div class="usage-title" id="usageTitle">本月经出口流量</div>
+        <div class="usage-grid">
+          <div><span>上传</span><b id="usageUp">—</b></div>
+          <div><span>下载</span><b id="usageDown">—</b></div>
+          <div><span>合计</span><b id="usageTotal">—</b></div>
+        </div>
+      </div>
+      </details>
+      <p class="footnote">未启用应用保护时，出口掉线会恢复直连。<button class="link" data-open-page="apps">配置应用断线保护</button></p>
+    </section>
+    <section class="card" data-page="routing" id="rulesBox">
+        <div class="head"><h2>分流规则</h2></div>
+        <p class="page-intro">为普通上网选择分流方式；已配置的应用保护优先执行。</p>
+        <div class="modes" role="radiogroup" aria-label="分流方式">
+          <label><input type="radio" name="ruleMode" value="global"><b>全局</b><span>所有外网流量都走出口</span></label>
+          <label><input type="radio" name="ruleMode" value="smart"><b>智能分流</b><span>国内直连，境外走出口。规则每天更新</span></label>
+          <label><input type="radio" name="ruleMode" value="list"><b>指定网站</b><span>只有下面列出的网站走出口，其余直连</span></label>
+        </div>
+        <label class="items-label" for="ruleItems" id="ruleItemsLabel">额外走出口的网站（可不填）</label>
+        <textarea id="ruleItems" rows="4" placeholder="每行一个，如：&#10;chatgpt.com&#10;github.com&#10;8.8.8.0/24"></textarea>
+        <div class="row"><button class="primary sm" id="saveRulesBtn">保存分流方式</button><span class="muted" id="rulesHint"></span></div>
+    </section>
+    <section class="page-toolbar" data-page="protection">
+      <div class="head"><h2>网络防护</h2></div>
+      <div class="tabs" role="tablist" aria-label="网络防护设置">
+        <button role="tab" id="tab-dns" data-protection-tab="dns" aria-controls="dnsPolicyBox">DNS 防泄漏</button>
+        <button role="tab" id="tab-clash" data-protection-tab="clash" aria-controls="clashCoordinationBox">Clash 协调</button>
+        <button role="tab" id="tab-timezone" data-protection-tab="timezone" aria-controls="timeZoneBox">时区跟随</button>
+      </div>
+    </section>
+      <section class="card" data-page="protection" data-panel="dns" role="tabpanel" aria-labelledby="tab-dns" id="dnsPolicyBox">
+        <div class="head"><h2>DNS 防泄漏</h2></div>
+        <p class="page-intro">境外及未识别域名经所选 XT 出口加密解析；智能分流、指定网站下直连的国内域名用国内加密 DNS，保持国内节点。出口离线时保持 DNS 阻断，其他软件也可能无法解析新域名。</p>
+        <div class="row"><label><input type="checkbox" id="independentDNSProtection"> DNS 经所选出口加密解析</label><button class="sm" id="saveIndependentDNS">保存 DNS 防护</button></div>
+
+        <p class="footnote">请重启浏览器以应用安全 DNS 和 WebRTC 策略。检测到的 Chrome、Edge 和 Firefox 会阻断外网 UDP，视频通话和 HTTP/3 可能受影响。</p>
+        <pre id="independentDNSStatus" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status">正在读取 DNS 防护状态…</pre>
+        <details class="help"><summary>浏览器影响与恢复说明</summary>        <p class="muted">智能分流仍保留国内直连、境外走出口。此开关独立于应用保护：通过虚拟网卡内置 DNS 入口接管系统 DNS（不占用本机 53 端口），并限制 Chrome / Edge / Firefox 的安全 DNS 和 WebRTC（Firefox 暂时关闭 WebRTC，可能影响通话）；请完全退出并重启浏览器。智能分流、指定网站下，国内域名名单（geosite:cn）内且走直连的网站经阿里 / 腾讯加密 DNS（DoH）直连解析，与其直连流量一致，检测站等境外和未识别域名仍经出口；全局模式和应用保护下所有域名都经出口解析。出口离线时 DNS 保持阻断，其他软件也可能无法解析新域名。停用后恢复原 DNS 和浏览器策略；应用保护开启时 DNS 防护不能单独关闭。自带加密 DNS 的其他软件仍需单独检查。</p></details>
+    </section>
+      <section class="card" data-page="protection" data-panel="clash" role="tabpanel" aria-labelledby="tab-clash" id="clashCoordinationBox">
+        <div class="head"><h2>Clash 自动协调</h2></div>
+        <p class="page-intro">Clash 可用时优先使用；连续失败后验证 XT 备用出口，成功后接手。</p>
+        <div class="row"><label><input type="checkbox" id="clashCoordination" checked> Clash 优先，故障时 XT 接手</label><button class="sm" id="saveClashCoordination">保存自动协调</button></div>
+
+        <pre id="clashCoordinationStatus" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status">正在读取接管状态…</pre>
+        <details class="help"><summary>交接条件与恢复方式</summary>        <p class="muted">每轮经 Clash 的本机代理端口测试实际 HTTPS 连通性。连续三次失败后，先准备并验证所选 XT 备用出口配置，再保存并暂停 Clash TUN / 系统代理；XT 出口和 DNS 就绪且 HTTPS 实测通过才显示接手成功，失败则恢复 Clash；连续两次恢复后交还。需要可访问的 Verge 本机管理接口（支持用户专属管道、运行参数及 TCP 回退），管理接口不可用时，活动的 Clash 仍可使用；只有空闲进程时 XT 继续启动。无法控制的 TUN 会提示自动接手受限，不强行停用。不结束 Clash 进程。交接按原状态恢复，并保留恢复记录。软件自行设置的 HTTP_PROXY 等需单独处理；部分程序缓存系统代理，切换后可能需要重启。Clash 接管时 DNS 由 Clash 设置负责，XT 不宣称已接管 DNS。未连接其 TUN / 本机代理的受保护程序仍阻断。</p></details>
+    </section>
+    <section class="card" data-page="protection" data-panel="timezone" role="tabpanel" aria-labelledby="tab-timezone" id="timeZoneBox">
+      <div class="head"><h2>时区跟随</h2><span class="pill">可选</span></div>
+      <p class="page-intro">按实测出口公网 IP 定位。支持韩国、新加坡、日本及已映射的美国时区。修改整台 Windows 的时区，关闭后恢复原设置。</p>
+        <div class="row"><label><input type="checkbox" id="followExitTimeZone"> 自动跟随出口时区</label><button class="sm" id="saveExitTimeZoneFollow">保存时区跟随</button></div>
+        <div class="row"><label><input type="checkbox" id="followExitLanguage"> 同时跟随 Windows 显示语言</label></div>
+        <p class="footnote">显示语言需要对应语言包，重新登录 Windows 后生效。选择直连或关闭跟随会恢复保存的设置。</p>
+        <div class="row"><label for="followBrowserLanguage">跟随出口的浏览器</label><select id="followBrowserLanguage"><option value="">关闭</option><option value="chrome">Chrome</option><option value="edge">Microsoft Edge</option></select></div>
+        <p class="footnote">调整浏览器界面和网页首选语言。语言变更时会尝试重启已打开的浏览器，直连时恢复原设置。使用个人 Microsoft 账户登录的 Edge 配置可能无法应用网页首选语言。</p>
+
+        <pre id="timeZoneFollowStatus" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status">正在读取时区设置…</pre>
+      <div class="row"><button class="sm" id="openTimeSettings">Windows 时区设置</button><button class="sm" id="openLanguageSettings">Windows 语言设置</button></div>
+      <p id="environmentHint" class="muted" role="status"></p>
+      <details class="help"><summary>跟随条件与恢复说明</summary><p class="muted">按已确认的公网出口设置时区及所选语言。出口临时掉线或定位失败时保留当前设置。选择直连或关闭跟随后恢复原设置。</p></details>
+    </section>
+      <section class="card" data-page="apps" id="appPolicyBox">
+        <div class="head"><h2>应用出口保护</h2><span class="pill">Windows x64</span></div>
+        <p class="muted">使用“本机出口”中选择的单一出口。启用后应用策略优先于普通分流，出口故障时保持阻断。DNS 经出口加密查询，所选程序的 IPv6 外连被阻断。</p>
+        <div class="row"><button class="sm" id="detectApplications">重新检测程序</button><span class="muted" id="applicationDiscoveryStatus" role="status">正在查找本机程序…</span></div>
+        <div class="app-paths"><div class="path-group"><label><input type="checkbox" id="claudeEnabled"> 保护 Claude / Claude Code</label>
+        <div id="claudeCandidates" class="program-list" aria-label="自动检测的 Claude 程序"><p class="muted">正在检测…</p></div>
+        </div><div class="path-group"><label><input type="checkbox" id="codexEnabled"> 保护 Codex / ChatGPT</label>
+        <div id="codexCandidates" class="program-list" aria-label="自动检测的 Codex 程序"><p class="muted">正在检测…</p></div>
+        </div></div>
+        <div class="row"><label for="browserPath">登录浏览器</label><select id="browserPath" style="max-width:100%"></select><button class="sm" id="addProtectedBrowser">加入 Claude 保护</button><button class="sm" id="pickClaudePath">选择 Claude / 子进程程序</button></div>
+        <div class="row"><button class="primary sm" id="saveAppPolicy">保存应用保护</button><button class="sm" data-open-page="diagnostics">检查保护状态</button></div>
+        <p id="appPolicyStatus" class="status-text" role="status">正在读取保护状态…</p>
+        <p id="appPathHint" class="muted" role="status"></p>
+        <p class="footnote">勾选要保护的应用并保存。共享 Node / WebView2 需单独勾选，会影响共用该 exe 的其他程序。退出助手不会解除阻断。</p>
+        <details class="help"><summary>高级：手动补充程序路径</summary>
+          <div class="app-paths"><div class="path-group"><label for="claudePaths">Claude / Claude Code</label>        <textarea id="claudePaths" rows="3" aria-label="Claude 程序路径" placeholder="填写实际 exe 的完整路径，每行一个，例如 C:\Users\你的账号\.local\bin\claude.exe"></textarea>
+</div><div class="path-group"><label for="codexPaths">Codex / ChatGPT</label>        <textarea id="codexPaths" rows="3" aria-label="Codex 程序路径" placeholder="填写实际 codex.exe 完整路径，每行一个"></textarea>
+</div></div>
+          <p class="footnote">仅用于未能识别的便携程序或特殊安装位置。每行一个完整 exe 路径。</p>
+        </details>
+        <details class="help"><summary>程序路径、浏览器影响与恢复说明</summary>        <p class="muted">若检测到通过 node.exe 运行的 CLI，请单独勾选其共享运行时，该路径运行的所有程序都会走出口。登录用的浏览器也需要加入保护；添加浏览器后其全部连接走出口。未填写的程序、子进程及浏览器不具有系统级保护。请在显示保护已安装后重启应用，并关闭应用已有的本地代理设置。</p>
+        <p class="muted">启用时保存网卡原 DNS，待虚拟网卡 DNS 入口实测就绪后再指向该入口，临时接管 Chrome、Edge、Firefox 的安全 DNS。Chrome / Edge 限制 WebRTC 非代理 UDP，Firefox 暂时关闭 WebRTC，可能影响语音、视频通话。浏览器可能显示“由组织管理”，请完全退出后重启并核对策略页。停用保护时恢复原设置。保护期间，系统共享的外部明文 DNS 和外部 853 端口会被阻断；出口离线时其他软件也可能无法解析新域名。XT 自身使用独立的加密控制服务解析。退出助手不会解除阻断；取消勾选后保存可解除保护。</p>
+        </details>
+    </section>
+    <section class="card" data-page="diagnostics">
+      <div class="head"><h2>检查与诊断</h2><span class="pill">测试版</span></div>
+      <p class="page-intro">检查出口、DNS 和应用路径。助手检查与实际浏览器检测分别显示，未取到结果会标为“未验证”。</p>
+      <div class="row"><button class="primary sm" id="runPreflight">检查出口与保护</button><button class="sm" id="openBrowserPreflight">打开受保护浏览器检查</button></div>
+      <p class="footnote">浏览器使用应用保护页中选择的登录浏览器。<button class="link" data-open-page="apps">配置浏览器</button></p>
+        <p id="preflightStatus" class="muted" role="status">尚未检查。请先保存保护并等待生效。</p>
+        <pre id="preflightReport" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:440px;overflow:auto"></pre>
+      <details class="help"><summary>网卡与浏览器 DNS</summary>
+        <button class="sm" id="inspectDNS">检查网卡与浏览器 DNS</button>
+        <pre id="dnsDiagnostics" class="diagnostic-output"></pre>
+      </details>
+      <details class="help"><summary>内核启动与版本诊断</summary>
+        <button class="sm" id="inspectCoreStartup">读取内核启动诊断</button>
+        <pre id="coreStartupDiagnostics" class="diagnostic-output"></pre>
+      </details>
+      <details class="help"><summary>连接规则命中记录（最近 100 条）</summary>
+        <button class="sm" id="refreshAppHits">刷新命中记录</button>
+        <pre id="appRuleHits" class="diagnostic-output"></pre>
+      </details>
+    </section>
+    <section class="card" data-page="nets">
+      <div class="head"><h2>我的网络</h2><button class="sm" id="siteBtn">在网站管理</button></div>
+      <div id="netList" class="nets"><p class="muted">正在读取…</p></div>
+    </section>
+
+    <section class="card" data-page="zt">
+      <div class="head"><h2>ZeroTier</h2><span class="pill" id="ztPill">检测中</span></div>
+      <p id="ztText" class="muted">正在检测…</p>
+      <form id="joinForm" class="row">
+        <input id="nwid" placeholder="输入 16 位网络 ID 加入新网络" autocomplete="off" maxlength="16">
+        <button class="primary" type="submit" id="joinBtn">加入网络</button>
+      </form>
+      <div class="progress" id="ztProgress" hidden><progress max="100"></progress><span></span></div>
+      <p class="muted">没装 ZeroTier 时会先自动下载安装，需要点一次「是」允许管理员权限。加入后请网络管理员在网站上授权本机。</p>
+    </section>
+
+    <section class="card" data-page="unlock">
+      <div class="head"><h2>解锁测试</h2><span class="muted" id="unlockVia"></span><button class="primary sm" id="unlockAllBtn">测试全部</button></div>
+      <div class="unlock-grid" id="unlockGrid"></div>
+      <p class="muted">经当前出口访问各服务，看能不能用、被识别成哪个地区。判断方法与 Clash Verge 的解锁测试相同。</p>
+    </section>
+
+    <section class="card" data-page="about">
+      <div class="head"><h2>检查更新</h2><span class="pill" id="aboutPill">—</span></div>
+      <dl class="exit-now">
+        <dt>当前版本</dt><dd class="mono" id="aboutCurrent">—</dd>
+        <dt>最新版本</dt><dd class="mono" id="aboutLatest">—</dd>
+        <dt>上次检查</dt><dd id="aboutChecked">—</dd>
+      </dl>
+      <div class="actions">
+        <button id="checkBtn">检查更新</button>
+        <button class="primary" id="aboutUpdateBtn" hidden>立即更新</button>
+        <span class="muted" id="aboutPct"></span>
+      </div>
+      <p class="muted">打开时和之后每 2 小时会自动检查一次。更新只需几十秒，装完自动重新打开；后台的出口路由不受影响。</p>
+    </section>
+  </div>
+</main>
+</div>
+
+<div class="toast" id="toast" hidden></div>

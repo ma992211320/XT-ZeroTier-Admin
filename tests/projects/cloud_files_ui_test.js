@@ -471,5 +471,36 @@ assert.deepEqual(CF.crumbParts({ kind: 'project', share: 'sh1', segs: ['2026'], 
     assert.match(text(F.quotaText), /2\.0 KB \/ 4\.0 KB/);
     assert.match(text(F.syncNote), /已同步 51 \/ 共 100 个文件/);
 
+    const requests = [];
+    const alias = '项目根目录 / 未分类文件';
+    const projectRoot = load((url, init) => {
+        const b = JSON.parse(init.body);
+        let data = {};
+        if (b.op === 'status') {
+            data = { role:'member', can_download:true, shares:[{id:'sh', name:'项目', download:true, projects:[{id:'p', name:'项目一', categories:[alias], retain:true}]}] };
+        } else if (b.op === 'list') {
+            requests.push(b);
+            const name = b.query ? '搜索.pdf' : '同名.pdf';
+            const path = (b.offset ? '乙/' : '甲/') + name;
+            data = {retain:true, dirs:[], files:[{id:b.offset ? 22 : 11, name, path, size:7}], has_more:!b.offset};
+        }
+        return Promise.resolve({status:200, json:() => Promise.resolve({ok:true,data})});
+    });
+    const location = new Element('div',document);
+    const P = projectRoot.mount(location,{licenses:[{id:1,name:'专机'}]}).elements;
+    await settle();
+    assert.strictEqual(requests[0].limit,200);
+    assert.strictEqual(requests[0].category,alias);
+    assert.strictEqual(P.more.hidden,false);
+    P.more.emit('click');
+    await settle();
+    assert.strictEqual(requests[1].offset,1);
+    assert.strictEqual(byTag(P.body,'tr').length,2,'same basename from two paths remains visible');
+    P.search.value='搜索'; P.search.emit('input');
+    await new Promise(resolve=>setTimeout(resolve,330)); await settle();
+    assert.strictEqual(requests[2].query,'搜索');
+    assert.strictEqual(requests[2].offset,0);
+    assert.match(text(P.body),/甲\/搜索.pdf/);
+
     console.log('PASS: cloud files page renders shares, folders, search and preview within permissions, zips a leaf folder only, and recovers from stale snapshots and errors');
 })().catch(error => { console.error(error); process.exitCode = 1; });

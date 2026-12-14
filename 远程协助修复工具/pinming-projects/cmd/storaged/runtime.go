@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"pinming-projects/internal/cloudio"
 	"pinming-projects/internal/guard"
 	"pinming-projects/internal/license"
 	"pinming-projects/internal/panel"
@@ -40,8 +42,10 @@ type Runtime struct {
 	aclSoon   *time.Timer
 	aclAgain  atomic.Bool
 
-	cloud     cloudSync
-	scanCloud scanCloudWorker
+	cloudBudget  *cloudio.Budget
+	cloud        cloudSync
+	scanCloud    scanCloudWorker
+	mirrorStatus mirrorProgressWriter
 
 	updMu   sync.Mutex
 	updNote string // 远程更新的结果，报给网站显示
@@ -61,8 +65,9 @@ func NewRuntime(bs *Bootstrap) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := srv.New(srv.Config{Store: st, Version: AppVersion, AdminToken: bs.AdminToken, ScanChangeCheck: func(id string) error { return scanCloudChangeCheck(st.Root(), id) }})
-	rt := &Runtime{bs: bs, st: st, srv: s, stop: make(chan struct{}), startupRepairs: repairs}
+	budget := new(cloudio.Budget)
+	s := srv.New(srv.Config{OnForeground: budget.BeginForeground, OnTransfer: budget.BeginTransfer, Store: st, Version: AppVersion, AdminToken: bs.AdminToken, ScanChangeCheck: func(id string) error { return scanCloudChangeCheck(st.Root(), id) }})
+	rt := &Runtime{cloudBudget: budget, bs: bs, st: st, srv: s, stop: make(chan struct{}), startupRepairs: repairs}
 	// 把网站地址缓存到引导配置；下次数据库打不开时，上报不必读库。
 	if base := st.Settings().PanelBase; base != bs.PanelBase {
 		bs.PanelBase = base
@@ -74,6 +79,10 @@ func NewRuntime(bs *Bootstrap) (*Runtime, error) {
 	s.SetOnNetworkChanged(rt.syncNetwork)
 	s.SetCloudArchive(rt.cloudArchive)
 	return rt, nil
+}
+
+func (rt *Runtime) mirrorContext(ctx context.Context) context.Context {
+	return cloudio.WithBudget(ctx, rt.cloudBudget)
 }
 
 // Start 起监听、放行防火墙、启动后台维护。

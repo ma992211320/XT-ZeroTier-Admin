@@ -14,6 +14,9 @@ import (
 
 const ProbeName = "xt-dns-probe.invalid."
 
+// ProbeTimeout includes the bundled core's five-second upstream request budget.
+const ProbeTimeout = 6 * time.Second
+
 // CheckAvailable avoids claiming ownership when another local DNS service is
 // already listening. Sockets are closed before launching the managed core.
 func CheckAvailable(address string) error {
@@ -45,46 +48,59 @@ func Probe(address string, timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	for _, protocol := range []string{"udp4", "tcp4"} {
-		conn, e := net.DialTimeout(protocol, address, timeout)
-		if e != nil {
-			return fmt.Errorf("本地 DNS %s 未就绪：%w", protocol, e)
+	// Give both transports the full upstream budget within one probe deadline.
+	deadline := time.Now().Add(timeout)
+	udp := make(chan error, 1)
+	go func() { udp <- probeTransport("udp4", address, deadline, message, query) }()
+	tcpErr := probeTransport("tcp4", address, deadline, message, query)
+	if err := <-udp; err != nil {
+		return err
+	}
+	return tcpErr
+}
+
+func probeTransport(protocol, address string, deadline time.Time, message dnsmessage.Message, query []byte) error {
+	dialer := net.Dialer{Deadline: deadline}
+	conn, err := dialer.Dial(protocol, address)
+	if err != nil {
+		return fmt.Errorf("本地 DNS %s 未就绪：%w", protocol, err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return fmt.Errorf("设置本地 DNS %s 查询期限失败：%w", protocol, err)
+	}
+	var reply []byte
+	if protocol == "udp4" {
+		_, err = conn.Write(query)
+		if err == nil {
+			buf := make([]byte, 65535)
+			var n int
+			n, err = conn.Read(buf)
+			reply = buf[:n]
 		}
-		conn.SetDeadline(time.Now().Add(timeout))
-		var reply []byte
-		if protocol == "udp4" {
-			_, e = conn.Write(query)
-			if e == nil {
-				buf := make([]byte, 65535)
-				var n int
-				n, e = conn.Read(buf)
-				reply = buf[:n]
+	} else {
+		frame := make([]byte, 2+len(query))
+		binary.BigEndian.PutUint16(frame, uint16(len(query)))
+		copy(frame[2:], query)
+		_, err = conn.Write(frame)
+		if err == nil {
+			var length [2]byte
+			_, err = io.ReadFull(conn, length[:])
+			if err == nil {
+				reply = make([]byte, binary.BigEndian.Uint16(length[:]))
+				_, err = io.ReadFull(conn, reply)
 			}
-		} else {
-			frame := make([]byte, 2+len(query))
-			binary.BigEndian.PutUint16(frame, uint16(len(query)))
-			copy(frame[2:], query)
-			_, e = conn.Write(frame)
-			if e == nil {
-				var length [2]byte
-				_, e = io.ReadFull(conn, length[:])
-				if e == nil {
-					reply = make([]byte, binary.BigEndian.Uint16(length[:]))
-					_, e = io.ReadFull(conn, reply)
-				}
-			}
 		}
-		conn.Close()
-		if e != nil {
-			return fmt.Errorf("本地 DNS %s 查询失败：%w", protocol, e)
-		}
-		var result dnsmessage.Message
-		if e = result.Unpack(reply); e != nil {
-			return fmt.Errorf("无效的本地 DNS 响应：%w", e)
-		}
-		if !result.Response || result.ID != id || len(result.Questions) != 1 || result.Questions[0] != question || result.RCode != dnsmessage.RCodeNameError {
-			return fmt.Errorf("本地 DNS %s 未返回预期的上游 NXDOMAIN 响应", protocol)
-		}
+	}
+	if err != nil {
+		return fmt.Errorf("本地 DNS %s 查询失败：%w", protocol, err)
+	}
+	var result dnsmessage.Message
+	if err := result.Unpack(reply); err != nil {
+		return fmt.Errorf("无效的本地 DNS %s 响应：%w", protocol, err)
+	}
+	if !result.Response || result.ID != message.ID || len(result.Questions) != 1 || result.Questions[0] != message.Questions[0] || result.RCode != dnsmessage.RCodeNameError {
+		return fmt.Errorf("本地 DNS %s 未返回预期的上游 NXDOMAIN 响应", protocol)
 	}
 	return nil
 }

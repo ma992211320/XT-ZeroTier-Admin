@@ -14,7 +14,7 @@
 | 读取的字段 | `info`（节点、版本、在线）、`listnetworks`（状态、IP）、`-j peers` 只取公网地址做出口绕行 | `internal/ztsetup`、`internal/meshroute`、`cmd/xtbox/network_windows.go` |
 | 没读的字段 | `paths[].active/preferred`、`latency`、`role`、`tunneled`、`tcpFallbackActive`、`surfaceAddresses`、`listmoons` | — |
 | XT盒子诊断 | 「诊断修复」页只有四项：已安装、服务运行、节点在线、已授权有 IP | `cmd/xtbox/frontend/dist/network-ui.js` |
-| 网站数据 | 控制器 `/peer` 给出每个成员到控制器的延迟和首选路径，显示为「首选地址 + 毫秒」；只反映成员到控制器，不反映成员之间 | `app/helpers/ZeroTierApi.php`、`UserController.php` |
+| 网站数据 | 控制器 `/peer` 给出每个成员到控制器的延迟和首选路径，显示为「首选地址 + 毫秒」；只反映成员到控制器，不反映成员之间 | `app/common/helpers/ZeroTierApi.php`、`UserController.php` |
 | Moon | 网站生成并签名 Moon，只下发给路由器；电脑不加入 Moon | `ServerMetrics.php`、`RouterService::moonFiles` |
 | 丢包与历史 | 没有丢包统计；出口延迟只缓存 90 秒；`network_status` 表未使用 | `MeshLatencyService.php` |
 

@@ -5,7 +5,12 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 . "${XT_BUILD_SUPPORT:-$(cd "$ROOT/../.." && pwd)/scripts/windows-build-env.sh}"
 xt_candidate_init "$ROOT" "publish-xtbox.sh" "$@"
 PANEL="${XT_SITE_ROOT:?}"
-VER="$(tr -d ' \r\n' < "$ROOT/xtbox-version.txt")"
+case "$#:${1:-}" in
+  0:) channel=stable; version_file=xtbox-version.txt; package_prefix=XT盒子; channel_defines=() ;;
+  1:--beta) channel=beta; version_file=xtbox-beta-version.txt; package_prefix=测试版-XT盒子; channel_defines=(/DXTBoxBeta) ;;
+  *) echo '用法: publish-xtbox.sh [--beta]' >&2; exit 2 ;;
+esac
+VER="$(tr -d ' \r\n' < "$ROOT/$version_file")"
 [[ "$VER" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo '版本号格式错误' >&2; exit 1; }
 FILEVER="$VER.0"
 GO_BIN="${GO_BIN:-/root/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.0.linux-amd64/bin/go}"
@@ -28,9 +33,10 @@ v['info']['0804'].update(FileVersion=ver,ProductVersion=ver)
 p.write_text(json.dumps(r,ensure_ascii=False))
 PY
 cd "$STAGE"
-"$GO_BIN" test ./cmd/xtbox ./internal/boxsso ./internal/update ./internal/remoteassist
+"$GO_BIN" test ./cmd/xtbox ./internal/boxsso ./internal/update ./internal/remoteassist ./internal/relayjournal
 node cmd/xtbox/frontend/smoke_test.js cmd/xtbox/frontend/dist/app.js
 (cd cmd/xtbox && "$WINRES_BIN" make --arch amd64 --product-version "$VER" --file-version "$FILEVER")
+(cd cmd/xtbox-identity-repair && "$WINRES_BIN" make --arch amd64)
 # A reviewed component tree and its digest manifest must be supplied together.
 engine_dir="$ROOT/installer/xt-engine"
 engine_manifest="$ROOT/installer/xt-engine-sha256.json"
@@ -50,13 +56,16 @@ if [[ -e "$engine_dir" || -e "$engine_manifest" ]]; then
   fi
   engine_defines=(/DXTEmbeddedEngine)
 fi
-GOOS=windows GOARCH=amd64 "$GO_BIN" build -tags desktop,production -ldflags="-w -s -H windowsgui -X main.AppVersion=$VER$engine_flags" -o "$ROOT/bin/XTBox.exe" ./cmd/xtbox
+GOOS=windows GOARCH=amd64 "$GO_BIN" build -tags desktop,production -ldflags="-w -s -H windowsgui -X main.AppVersion=$VER -X pinming-remote/internal/meshdesk.AppVersion=$VER -X main.xtBoxUpdateChannel=$channel$engine_flags" -o "$ROOT/bin/XTBox.exe" ./cmd/xtbox
+GOOS=windows GOARCH=amd64 "$GO_BIN" build -trimpath -ldflags="-w -s" -o "$ROOT/bin/XTBoxRelay.exe" ./cmd/xtboxrelay
+
+GOOS=windows GOARCH=amd64 "$GO_BIN" build -trimpath -ldflags="-w -s -H windowsgui" -o "$ROOT/bin/XTBoxIdentityRepair.exe" ./cmd/xtbox-identity-repair
 
 # 标准安装向导（Inno Setup，经 wine 编译）
 cd "$ROOT"
-rm -f "installer/OutputXTBox/XT盒子-Setup-$VER.exe"
-xvfb-run -a wine "$ISCC" /Q "/DMyAppVersion=$VER" "/DMyFileVersion=$FILEVER" "${engine_defines[@]}" installer/xtbox.iss
-setup="XT盒子-Setup-$VER.exe"
+setup="$package_prefix-Setup-$VER.exe"
+rm -f "installer/OutputXTBox/$setup"
+xvfb-run -a wine "$ISCC" /Q "/DMyAppVersion=$VER" "/DMyFileVersion=$FILEVER" "${engine_defines[@]}" "${channel_defines[@]}" installer/xtbox.iss
 cp "installer/OutputXTBox/$setup" "$XT_PACKAGE_DIR/$setup.part"
 chmod 644 "$XT_PACKAGE_DIR/$setup.part"
 mv "$XT_PACKAGE_DIR/$setup.part" "$XT_PACKAGE_DIR/$setup"

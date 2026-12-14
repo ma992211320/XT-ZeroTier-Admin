@@ -127,14 +127,14 @@ trait CloudZipActions {
             $shareId = trim((string) ($q['share_id'] ?? ''));
             if (!self::can($ctx, $shareId, 'download')) { throw new CloudFault('FORBIDDEN', '没有这个共享的下载权限', 403); }
             $p = $this->projectRow($lid, $shareId, trim((string) ($q['project_id'] ?? '')));
-            $category = self::cleanName($q['category'] ?? '');
+            $category=$this->projectBrowserCategory($ctx,$shareId,$q);
             $folder = self::cleanRel($q['rel_dir'] ?? '');
             if ($folder === '') { throw new CloudFault('INVALID_INPUT', '请进入子目录后再打包', 400); }
             // 项目共享的子目录是隐含的（下面有文件才算有）：有文件在更深的目录里，就说明这里有子目录
-            $args = [$lid, $p['project_id'], $category];
-            if ($this->db->fetchOne("SELECT 1 FROM pm_cloud_files WHERE license_id=? AND project_id=? AND category=? AND state='ready' AND rel_dir LIKE ? ESCAPE '!' LIMIT 1", [...$args, self::likePrefix($folder)])) { throw $notLeaf; }
+            $args = [$lid,$shareId,$p['project_id'],$category];
+            if ($this->db->fetchOne("SELECT 1 FROM pm_cloud_files WHERE license_id=? AND share_id=? AND project_id=? AND category=? AND role IN ('mirror','staged') AND state='ready' AND rel_dir LIKE ? ESCAPE '!' LIMIT 1", [...$args, self::likePrefix($folder)])) { throw $notLeaf; }
             $rows = $this->db->fetchAll("SELECT name,size,sha256,object_key,ready_at FROM pm_cloud_files
-                WHERE license_id=? AND project_id=? AND category=? AND state='ready' AND rel_dir=? ORDER BY name,id LIMIT " . (self::ZIP_MAX_FILES + 1), [...$args, $folder]) ?: [];
+                WHERE license_id=? AND share_id=? AND project_id=? AND category=? AND role IN ('mirror','staged') AND state='ready' AND rel_dir=? ORDER BY name,id LIMIT " . (self::ZIP_MAX_FILES + 1), [...$args, $folder]) ?: [];
             $files = array_map(fn($f) => [
                 'name' => (string) $f['name'], 'key' => (string) $f['object_key'], 'size' => (int) $f['size'], 'sha256' => (string) $f['sha256'],
                 'mtime' => $f['ready_at'] ? (int) strtotime((string) $f['ready_at']) : 0,

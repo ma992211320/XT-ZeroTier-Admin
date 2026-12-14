@@ -28,7 +28,14 @@ func acquireInstallLock() (func(), error) {
 
 func signStandaloneHelper(path string) error {
 	const codesign = "/usr/bin/codesign"
-	// Discard bundle-bound metadata on the staged copy, never on the UI app.
+	// Developer ID（或已经能独立校验的签名）复制出应用包后仍然有效，原样安装。
+	// 只有未签名、或绑在 .app 上脱离后无法校验的副本，才改签为本机临时签名。
+	if _, err := command(10*time.Second, codesign, "--verify", "--strict", path); err == nil {
+		if _, err = command(8*time.Second, path, "--version"); err != nil {
+			return fmt.Errorf("macOS 拒绝执行后台副本，原后台未替换：%w", err)
+		}
+		return nil
+	}
 	if _, err := command(5*time.Second, codesign, "--display", path); err == nil {
 		if _, err = command(10*time.Second, codesign, "--remove-signature", path); err != nil {
 			return fmt.Errorf("移除后台副本的旧签名失败，原后台未替换：%w", err)
@@ -54,6 +61,29 @@ func helperPlist(path string, uid int) string {
 
 var probeHelper = helperCall
 var awaitHelper = waitForHelper
+
+func stopHelperJob() error {
+	const job = "system/" + label
+	_, bootoutErr := command(20*time.Second, "/bin/launchctl", "bootout", job)
+	// bootout can return while launchd is still removing the old job.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		output, err := command(2*time.Second, "/bin/launchctl", "print", job)
+		if err != nil {
+			if strings.Contains(output, "Could not find service") {
+				return nil
+			}
+			return fmt.Errorf("无法确认后台已从 launchd 注销：%w", err)
+		}
+		if bootoutErr != nil {
+			return bootoutErr
+		}
+		if time.Now().After(deadline) {
+			return errors.New("等待原后台从 launchd 注销超时")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
 
 func installStagedHelper(staged string, uid int, plistPath string) error {
 	if err := signStandaloneHelper(staged); err != nil {
@@ -118,12 +148,17 @@ func activateHelper(staged string, uid int, plistPath string) (resultErr error) 
 			return fmt.Errorf("原后台无法恢复网络，已取消安装：%w", err)
 		}
 	}
-	_, _ = command(20*time.Second, "/bin/launchctl", "bootout", "system/"+label)
+	if err := stopHelperJob(); err != nil {
+		return err
+	}
 	defer func() {
 		if resultErr == nil {
 			return
 		}
-		_, _ = command(20*time.Second, "/bin/launchctl", "bootout", "system/"+label)
+		if err := stopHelperJob(); err != nil {
+			resultErr = fmt.Errorf("%w；无法停止新版后台以恢复旧版：%v", resultErr, err)
+			return
+		}
 		var rollback []error
 		if oldBinary {
 			if err := os.Rename(backup, path); err != nil {

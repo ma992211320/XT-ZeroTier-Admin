@@ -1,6 +1,11 @@
 <?php
 namespace App\Services;
 
+require_once __DIR__ . '/MirrorManifestActions.php';
+require_once __DIR__ . '/ProjectShareRetention.php';
+require_once __DIR__ . '/MirrorUploadQuota.php';
+require_once __DIR__ . '/ProjectRootFiles.php';
+
 require_once APP_DIR . '/common/helpers/Schema.php';
 require_once APP_DIR . '/common/helpers/ServerEnroll.php';
 require_once APP_DIR . '/common/helpers/DesktopApiException.php';
@@ -25,7 +30,8 @@ use App\Helpers\StoragedLicense;
  * 空间按 uploading+ready+deleting 和还没删的 rejected 合计，COS 真删掉才释放。
  */
 class ProjectCloudService {
-    use ScanCloudActions, CloudZipActions, CloudAdminActions;
+    use ScanCloudActions, CloudZipActions, CloudAdminActions, MirrorManifestActions, ProjectShareRetention, MirrorUploadQuota, ProjectRootFiles;
+    private const MIRROR_PAGE_SIZE = 500;
     const SETTING = 'project_cloud';
     const DIAG_SETTING = 'project_cloud_last_diag';
     const ONLINE_SECONDS = 150;
@@ -329,6 +335,7 @@ class ProjectCloudService {
 
     /** 过期满 90 天：所有云端文件排进删除，项目的云端保留全部关掉。 */
     private function purge($lid) {
+        $this->db->execute('DELETE FROM pm_cloud_mirror_policy WHERE license_id = ?', [$lid]);
         $this->db->execute('DELETE FROM pm_scan_entries WHERE license_id = ?', [$lid]);
         $this->db->execute('DELETE FROM pm_scan_shares WHERE license_id = ?', [$lid]);
         $this->db->execute("UPDATE pm_cloud_files SET state = 'deleting', note = '会员过期满 90 天' WHERE license_id = ? AND state IN ('uploading','ready')", [(int) $lid]);
@@ -488,7 +495,9 @@ class ProjectCloudService {
     private function browseStatus(array $ctx, array $acc, bool $includeUsage) {
         $lid = (int) $ctx['license']['id'];
         $shares = $this->db->fetchAll("SELECT share_id, name, sort, detail_json FROM storaged_acl_shares WHERE license_id = ? AND kind = 'project' ORDER BY sort, name", [$lid]) ?: [];
-        $projects = $this->db->fetchAll('SELECT share_id, project_id, name, categories_json, retain, pending, type FROM pm_cloud_projects WHERE license_id = ? ORDER BY name', [$lid]) ?: [];
+        $projects = $this->db->fetchAll("SELECT p.share_id,p.project_id,p.name,p.categories_json,p.retain,p.pending,p.type,r.scope_id AS root_files FROM pm_cloud_projects p
+            LEFT JOIN pm_cloud_mirror_policy r ON r.license_id=p.license_id AND r.kind='rootfiles' AND r.scope_id=p.project_id
+            WHERE p.license_id=? ORDER BY p.name",[$lid]) ?: [];
         $creatable = $acc['upload'] && self::supportsCreate((string) ($ctx['license']['storage_version'] ?? ''));
         $byShare = [];
         foreach ($projects as $p) { $byShare[$p['share_id']][] = $p; }
@@ -501,6 +510,8 @@ class ProjectCloudService {
             $ps = [];
             foreach ($byShare[$sid] ?? [] as $p) {
                 $cats = json_decode((string) $p['categories_json'], true);
+                $cats=is_array($cats) ? $cats : [];
+                if ($dl && ($acc['download'] || !empty($ctx['admin'])) && $p['retain'] && $p['root_files']!==null) { $cats[]=self::rootFilesLabel(); }
                 $ps[] = ['id' => $p['project_id'], 'name' => $p['name'], 'categories' => is_array($cats) ? $cats : [], 'retain' => (bool) $p['retain'],
                     'pending' => !empty($p['pending']), 'type' => (string) ($p['type'] ?? '')];
             }
@@ -650,6 +661,7 @@ class ProjectCloudService {
         $row = $this->db->fetchOne("SELECT * FROM pm_cloud_files WHERE id = ? AND license_id = ? AND role <> 'scan' AND state = 'ready'", [(int) $fileId, (int) $ctx['license']['id']]);
         if (!$row) { throw new CloudFault('NOT_FOUND', '云端没有这个文件了', 409); }
         $this->requireDownloadCtx($ctx);
+        $row=$this->currentProjectFileShare($row);
         if (!self::can($ctx, $row['share_id'], 'download')) {
             // 自己离线传上去还没被接收的，没下载权限也能取回（网页端按账号认，不按设备）
             if (!($row['role'] === 'staged' && (int) $row['user_id'] === (int) $ctx['user']['id'])) {
@@ -755,16 +767,20 @@ class ProjectCloudService {
         }
         $pid = bin2hex(random_bytes(8));
         $by = mb_substr((string) ($ctx['device']['account_name'] ?? '') !== '' ? (string) $ctx['device']['account_name'] : (string) ($ctx['user']['username'] ?? ''), 0, 32);
-        $this->db->execute(
-            'INSERT INTO pm_cloud_projects (license_id, share_id, project_id, name, categories_json, retain, pending, type, created_by, created_device) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)',
-            [$lid, $shareId, $pid, $name, json_encode($cats, JSON_UNESCAPED_UNICODE), $type, $by, $devId]
-        );
+        $this->scanTransaction($lid,function() use ($lid,$shareId,$pid,$name,$cats,$type,$by,$devId) {
+            $inherited=in_array($shareId,$this->retainShareIDs($lid),true);
+            $this->db->execute(
+                'INSERT INTO pm_cloud_projects (license_id, share_id, project_id, name, categories_json, retain, pending, type, created_by, created_device) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
+                [$lid,$shareId,$pid,$name,json_encode($cats,JSON_UNESCAPED_UNICODE),$inherited?1:0,$type,$by,$devId]
+            );
+            if ($inherited) { $this->db->execute("INSERT INTO pm_cloud_mirror_policy(license_id,kind,scope_id) VALUES (?,'inherited',?)",[$lid,$pid]); }
+        });
         return $this->createdView($this->db->fetchOne('SELECT * FROM pm_cloud_projects WHERE license_id = ? AND project_id = ?', [$lid, $pid]));
     }
 
     private function createdView(array $p) {
         $cats = json_decode((string) $p['categories_json'], true);
-        return ['id' => $p['project_id'], 'name' => $p['name'], 'categories' => is_array($cats) ? $cats : [], 'retain' => false, 'pending' => true, 'type' => (string) ($p['type'] ?? '')];
+        return ['id' => $p['project_id'], 'name' => $p['name'], 'categories' => is_array($cats) ? $cats : [], 'retain' => (bool)$p['retain'], 'pending' => true, 'type' => (string) ($p['type'] ?? '')];
     }
 
     /**
@@ -877,19 +893,28 @@ class ProjectCloudService {
         if (!$row) {
             $shareId = trim((string) ($in['share_id'] ?? ''));
             $projectId = trim((string) ($in['project_id'] ?? ''));
-            $category = self::cleanName($in['category'] ?? '');
+            $rootAware=$who['role']==='mirror' && self::rootAware($in);
+            $category=self::mirrorCategory($in,$rootAware);
             $rel = self::cleanRel($in['rel_dir'] ?? '');
             $name = self::cleanName($in['name'] ?? '');
+            if ($rootAware && ($category!==($in['category'] ?? null) || $rel!==($in['rel_dir'] ?? null) || $name!==($in['name'] ?? null))) {
+                throw new CloudFault('INVALID_INPUT','镜像路径必须为规范的项目相对路径',400);
+            }
             $size = (int) ($in['size'] ?? -1);
             $sha = strtolower(trim((string) ($in['sha256'] ?? '')));
             if ($size < 0 || $size > self::MAX_SIZE) { throw new CloudFault('INVALID_INPUT', '文件大小不合法（单个最大 50GB）', 400); }
             if (!preg_match('/^[a-f0-9]{64}$/', $sha)) { throw new CloudFault('INVALID_INPUT', '文件校验值无效', 400); }
             $p = $who['role'] === 'scan' ? ['categories_json' => '[]'] : $this->projectRow($lid, $shareId, $projectId);
-            $cats = json_decode((string) $p['categories_json'], true);
-            if (is_array($cats) && $cats !== [] && !in_array($category, $cats, true)) {
-                throw new CloudFault('NOT_FOUND', '项目里没有「' . $category . '」这个分类', 409);
+            self::checkMirrorLocation($p,$category,$rel,$name,$rootAware);
+            $fastMirror = $who['role'] === 'mirror' && ($in['manifest_protocol'] ?? 0) === 1;
+            if ($fastMirror) {
+                $access = $this->access($license);
+                if (!$access['upload']) {
+                    throw new CloudFault('CLOUD_READONLY', $access['notice'] ?: '这台储存端还没开通云端服务', 403);
+                }
+            } else {
+                $this->checkQuota($license, $size);
             }
-            $this->checkQuota($license, $size);
             $metered = !empty($who['metered']);
             if ($metered) { $this->traffic()->checkUpload($license, $size); }
             $part = self::partSize($size);
@@ -901,7 +926,16 @@ class ProjectCloudService {
                 try {
                     $this->db->fetchOne('SELECT id FROM storaged_licenses WHERE id = ? FOR UPDATE', [$lid]);
                     if ($who['role'] === 'scan') { $this->scanDraft($lid, $shareId, $projectId); }
-                    $this->checkQuota($license, $size);
+                    if ($who['role'] === 'mirror') {
+                        $p=$this->retainedMirrorProject($lid,$projectId);
+                        if ($p['share_id']!==$shareId) { throw new CloudFault('MIRROR_CHANGED','项目所属共享已改变',409); }
+                        if ($rootAware) { self::checkMirrorLocation($p,$category,$rel,$name,true); }
+                    }
+                    if ($fastMirror) {
+                        $this->checkMirrorReservation($license, $size);
+                    } else {
+                        $this->checkQuota($license, $size);
+                    }
                     if ($metered) { $this->traffic()->checkUpload($license, $size); }
                     $this->db->execute(
                         "INSERT INTO pm_cloud_files (license_id, op_id, role, state, share_id, project_id, category, rel_dir, name, size, sha256, object_key, part_size, cos_upload_id, device_id, user_id, account_name, metered)
@@ -920,6 +954,13 @@ class ProjectCloudService {
                 if (!$row) { throw $e; }
             }
             $row = $row ?: $this->db->fetchOne('SELECT * FROM pm_cloud_files WHERE license_id = ? AND op_id = ?', [$lid, $op]);
+        }
+        if ($who['role']==='mirror' && self::rootAware($in)) {
+            if ($row['project_id']!==($in['project_id'] ?? null) || $row['share_id']!==($in['share_id'] ?? null) ||
+                $row['category']!==($in['category'] ?? null) || $row['rel_dir']!==($in['rel_dir'] ?? null) ||
+                $row['name']!==($in['name'] ?? null) || (int)$row['size']!==($in['size'] ?? null) || $row['sha256']!==($in['sha256'] ?? null)) {
+                throw new CloudFault('MIRROR_CHANGED','镜像操作与当前路径或内容不一致',409);
+            }
         }
         if ($who['role'] === 'scan' && ($row['share_id'] !== $in['share_id'] || $row['name'] !== $in['name'] || $row['sha256'] !== $in['sha256'] || (int) $row['size'] !== (int) $in['size'])) { throw new CloudFault('INVALID_INPUT', '文件修订不匹配', 409); }
         if ($row['role'] !== $who['role']) { throw new CloudFault('INVALID_INPUT', '操作 ID 冲突', 409); }
@@ -994,26 +1035,39 @@ class ProjectCloudService {
     }
 
     private function markReady(array $row) {
-        if ($this->db->execute("UPDATE pm_cloud_files SET state = 'ready', ready_at = NOW() WHERE id = ? AND state = 'uploading'", [(int) $row['id']]) === 0) {
-            // 合并的同时被取消了（如关闭云端保留）：刚合出来的对象重新排进清理
-            $this->db->execute("UPDATE pm_cloud_files SET state = 'deleting', deleted_at = NULL WHERE id = ? AND state = 'deleted'", [(int) $row['id']]);
-            $now = $this->db->fetchOne('SELECT state FROM pm_cloud_files WHERE id = ?', [(int) $row['id']]);
-            if (($now['state'] ?? '') !== 'ready') { throw new CloudFault('UPLOAD_EXPIRED', '上传已取消', 409); }
-            return;
-        }
-        if ($row['role'] === 'mirror') {
-            // 同一路径的旧镜像让位
-            $this->db->execute(
-                "UPDATE pm_cloud_files SET state = 'deleting', note = '被新版替换'
-                 WHERE license_id = ? AND role = 'mirror' AND state = 'ready' AND project_id = ? AND category = ? AND rel_dir = ? AND name = ? AND id <> ?",
-                [(int) $row['license_id'], $row['project_id'], $row['category'], $row['rel_dir'], $row['name'], (int) $row['id']]
-            );
-        }
+        $save=function () use ($row) {
+            $id=(int)$row['id'];
+            if (!$this->db->execute("UPDATE pm_cloud_files SET state='ready', ready_at=NOW() WHERE id=? AND state='uploading'",[$id])) {
+                // A cancelled upload may have finished in COS after GC. Queue that object again.
+                $this->db->execute("UPDATE pm_cloud_files SET state='deleting',deleted_at=NULL WHERE id=? AND state='deleted'",[$id]);
+                $now=$this->db->fetchOne('SELECT state FROM pm_cloud_files WHERE id=?',[$id]);
+                return ($now['state'] ?? '')==='ready';
+            }
+            if ($row['role']==='mirror') {
+                if ($row['category']==='') { $this->rememberProjectRoot((int)$row['license_id'],$row['project_id']); }
+                // applyProjects may have moved the project while COS was completing the upload.
+                $current=$this->db->fetchOne('SELECT share_id FROM pm_cloud_files WHERE id=?',[$id]);
+                $aliases=self::mirrorPhysicalAliases($row['category'],$row['rel_dir']);
+                $table=$this->adminPdo()->getAttribute(\PDO::ATTR_DRIVER_NAME)==='mysql'
+                    ? 'pm_cloud_files FORCE INDEX (idx_scan_reuse)' : 'pm_cloud_files';
+                $this->db->execute("UPDATE $table SET state='deleting',note='被新版替换'
+                    WHERE license_id=? AND share_id=? AND name=? AND project_id=? AND role='mirror' AND state='ready' AND id<>?
+                    AND ((category=? AND rel_dir=?) OR (category=? AND rel_dir=?))",
+                    array_merge([(int)$row['license_id'],$current['share_id'],$row['name'],$row['project_id'],$id],$aliases));
+            }
+            return true;
+        };
+        // Mirror publication, policy changes and metadata-only moves share the same license lock.
+        $ready=$row['role']==='mirror' ? $this->scanTransaction((int)$row['license_id'],$save) : $save();
+        if (!$ready) { throw new CloudFault('UPLOAD_EXPIRED','上传已取消',409); }
     }
 
     public function clientUploadInit(array $ctx, array $in) {
         $shareId = trim((string) ($in['share_id'] ?? ''));
         if (!self::can($ctx, $shareId, 'upload')) { throw new CloudFault('FORBIDDEN', '没有这个共享的上传权限', 403); }
+        if (($in['category'] ?? null)===self::rootFilesLabel() || ($in['category'] ?? null)==='') {
+            throw new CloudFault('FORBIDDEN','项目根目录云端副本只支持浏览和下载',403);
+        }
         $op = strtolower(trim((string) ($in['op_id'] ?? '')));
         $old = $this->db->fetchOne('SELECT device_id FROM pm_cloud_files WHERE license_id = ? AND op_id = ?', [(int) $ctx['license']['id'], $op]);
         if ($old && $old['device_id'] !== $ctx['device']['device_id']) { throw new CloudFault('FORBIDDEN', '操作 ID 冲突', 409); }
@@ -1076,8 +1130,11 @@ class ProjectCloudService {
         if (!self::can($ctx, $shareId, 'download') && !self::can($ctx, $shareId, 'upload')) { throw new CloudFault('FORBIDDEN', '没有这个共享的权限', 403); }
         $lid = (int) $ctx['license']['id'];
         $p = $this->projectRow($lid, $shareId, trim((string) ($q['project_id'] ?? '')));
-        $category = self::cleanName($q['category'] ?? '');
+        $category = $this->projectBrowserCategory($ctx,$shareId,$q);
         $rel = self::cleanRel($q['rel_dir'] ?? '');
+        if ($category==='' || isset($q['limit']) || !empty($q['query'])) {
+            return $this->projectFilePage($lid,$shareId,$p,$category,$rel,$q);
+        }
         $rows = $this->db->fetchAll(
             "SELECT id, role, rel_dir, name, size, sha256, account_name, ready_at, landed_at FROM pm_cloud_files
              WHERE license_id = ? AND project_id = ? AND category = ? AND state = 'ready' AND (rel_dir = ? OR rel_dir LIKE ? ESCAPE '!')
@@ -1120,6 +1177,7 @@ class ProjectCloudService {
         $row = $this->db->fetchOne("SELECT * FROM pm_cloud_files WHERE id = ? AND license_id = ? AND role <> 'scan' AND state = 'ready'", [(int) $fileId, (int) $ctx['license']['id']]);
         if (!$row) { throw new CloudFault('NOT_FOUND', '云端没有这个文件了', 409); }
         $this->requireDownload($ctx['license']);
+        $row=$this->currentProjectFileShare($row);
         if (!self::can($ctx, $row['share_id'], 'download')) {
             // 自己离线传上去还没被接收的，没下载权限也能取回
             if (!($row['role'] === 'staged' && $row['device_id'] === $ctx['device']['device_id'])) {
@@ -1146,7 +1204,10 @@ class ProjectCloudService {
             return ['enabled' => false];
         }
         if ($projects !== null) {
-            $this->applyProjects($lid, $projects);
+            $this->scanTransaction($lid, function () use ($lid, $projects) {
+                $this->applyProjects($lid, $projects);
+                $this->reconcileMirrorRetention($lid);
+            });
         }
         $this->gc($lid, 30);
 
@@ -1224,6 +1285,10 @@ class ProjectCloudService {
             $o = $old[$pid] ?? null;
             if ($o && $o['share_id'] === $sid && $o['name'] === $name && $o['categories_json'] === $cj && empty($o['pending'])) { continue; }
             if ($o) {
+                if ($o['share_id'] !== $sid) {
+                    // Mirror bytes remain valid. Authorize downloads against the project's new share.
+                    $this->db->execute("UPDATE pm_cloud_files SET share_id=? WHERE license_id=? AND project_id=? AND share_id<>? AND role='mirror' AND state IN ('ready','uploading')", [$sid,$lid,$pid,$sid]);
+                }
                 // 离线新建的项目出现在储存端上报里，说明已经建好了
                 $this->db->execute('UPDATE pm_cloud_projects SET share_id = ?, name = ?, categories_json = ?, pending = 0 WHERE license_id = ? AND project_id = ?', [$sid, $name, $cj, $lid, $pid]);
             } else {
@@ -1252,40 +1317,42 @@ class ProjectCloudService {
      */
     public function storageLanded(array $license, array $in) {
         $lid = (int) $license['id'];
-        $row = $this->db->fetchOne("SELECT * FROM pm_cloud_files WHERE id = ? AND license_id = ? AND role = 'staged'", [(int) ($in['file_id'] ?? 0), $lid]);
-        if (!$row) { throw new CloudFault('NOT_FOUND', '记录不存在', 409); }
-        if ($row['landed_at'] !== null || $row['state'] === 'rejected') { return ['state' => $row['state']]; }
-        if ($row['state'] !== 'ready') { throw new CloudFault('INVALID_INPUT', '文件状态不对：' . $row['state'], 409); }
-        if (empty($in['ok'])) {
-            $reason = mb_substr(trim((string) ($in['reason'] ?? '储存端拒收')), 0, 200);
-            $this->db->execute("UPDATE pm_cloud_files SET state = 'rejected', note = ?, landed_at = NOW() WHERE id = ?", [$reason, (int) $row['id']]);
-            $this->gc($lid, 5);
-            return ['state' => 'rejected'];
-        }
-        $final = self::cleanName($in['final_name'] ?? $row['name']);
-        $sha = strtolower(trim((string) ($in['sha256'] ?? '')));
-        if ($sha !== $row['sha256']) { throw new CloudFault('INVALID_INPUT', '回执校验值与上传时不一致', 409); }
-        $p = $this->db->fetchOne('SELECT retain FROM pm_cloud_projects WHERE license_id = ? AND project_id = ?', [$lid, $row['project_id']]);
-        if ($p && (int) $p['retain'] === 1) {
-            $this->db->execute("UPDATE pm_cloud_files SET role = 'mirror', name = ?, landed_name = ?, landed_at = NOW() WHERE id = ?", [$final, $final, (int) $row['id']]);
-            // 同名旧镜像让位（落盘时覆盖的场景；离线上传一律另存，一般不会撞）
-            $this->db->execute(
-                "UPDATE pm_cloud_files SET state = 'deleting', note = '被新版替换'
-                 WHERE license_id = ? AND role = 'mirror' AND state = 'ready' AND project_id = ? AND category = ? AND rel_dir = ? AND name = ? AND id <> ?",
-                [$lid, $row['project_id'], $row['category'], $row['rel_dir'], $final, (int) $row['id']]
-            );
-            return ['state' => 'mirror'];
-        }
-        $this->db->execute("UPDATE pm_cloud_files SET state = 'deleting', landed_name = ?, landed_at = NOW(), note = '已被储存端接收' WHERE id = ?", [$final, (int) $row['id']]);
-        $this->gc($lid, 5);
-        return ['state' => 'landed'];
+        $result=$this->scanTransaction($lid,function() use ($lid,$in) {
+            $row = $this->db->fetchOne("SELECT * FROM pm_cloud_files WHERE id = ? AND license_id = ? AND role IN ('staged','mirror') FOR UPDATE", [(int) ($in['file_id'] ?? 0), $lid]);
+            if (!$row || ($row['role']==='mirror' && $row['landed_at']===null)) { throw new CloudFault('NOT_FOUND', '记录不存在', 409); }
+            if ($row['landed_at'] !== null || $row['state'] === 'rejected') { return ['state' => $row['state']]; }
+            if ($row['state'] !== 'ready') { throw new CloudFault('INVALID_INPUT', '文件状态不对：' . $row['state'], 409); }
+            if (empty($in['ok'])) {
+                $reason = mb_substr(trim((string) ($in['reason'] ?? '储存端拒收')), 0, 200);
+                $this->db->execute("UPDATE pm_cloud_files SET state = 'rejected', note = ?, landed_at = NOW() WHERE id = ?", [$reason, (int) $row['id']]);
+                return ['state' => 'rejected'];
+            }
+            $final = self::cleanName($in['final_name'] ?? $row['name']);
+            $sha = strtolower(trim((string) ($in['sha256'] ?? '')));
+            if ($sha !== $row['sha256']) { throw new CloudFault('INVALID_INPUT', '回执校验值与上传时不一致', 409); }
+            $p = $this->db->fetchOne('SELECT share_id,retain FROM pm_cloud_projects WHERE license_id = ? AND project_id = ?', [$lid, $row['project_id']]);
+            if ($p && (int) $p['retain'] === 1) {
+                $this->db->execute("UPDATE pm_cloud_files SET role = 'mirror', share_id=?, name = ?, landed_name = ?, landed_at = NOW() WHERE id = ?", [$p['share_id'], $final, $final, (int) $row['id']]);
+                // 同名旧镜像让位（落盘时覆盖的场景；离线上传一律另存，一般不会撞）
+                $this->db->execute(
+                    "UPDATE pm_cloud_files SET state = 'deleting', note = '被新版替换'
+                     WHERE license_id = ? AND role = 'mirror' AND state = 'ready' AND project_id = ? AND category = ? AND rel_dir = ? AND name = ? AND id <> ?",
+                    [$lid, $row['project_id'], $row['category'], $row['rel_dir'], $final, (int) $row['id']]
+                );
+                return ['state' => 'mirror'];
+            }
+            $this->db->execute("UPDATE pm_cloud_files SET state = 'deleting', landed_name = ?, landed_at = NOW(), note = '已被储存端接收' WHERE id = ?", [$final, (int) $row['id']]);
+            return ['state' => 'landed'];
+        });
+        if (in_array($result['state'],['landed','rejected'],true)) { $this->gc($lid,5); }
+        return $result;
     }
 
     /** 云端保留项目当前的镜像清单，储存端拿去和本地比对。 */
     public function storageMirrorList(array $license, $projectId) {
         $rows = $this->db->fetchAll(
             "SELECT id, category, rel_dir, name, size, sha256 FROM pm_cloud_files
-             WHERE license_id = ? AND project_id = ? AND role = 'mirror' AND state = 'ready' ORDER BY id",
+             WHERE license_id = ? AND project_id = ? AND role = 'mirror' AND state = 'ready' AND category<>'' ORDER BY id",
             [(int) $license['id'], (string) $projectId]
         ) ?: [];
         $out = [];
@@ -1315,7 +1382,7 @@ class ProjectCloudService {
         if ($clean === []) { return 0; }
         $ph = implode(',', array_fill(0, count($clean), '?'));
         $this->db->execute(
-            "UPDATE pm_cloud_files SET state = 'deleting', note = '本地已删除' WHERE license_id = ? AND role = 'mirror' AND state = 'ready' AND id IN ($ph)",
+            "UPDATE pm_cloud_files SET state = 'deleting', note = '本地已删除' WHERE license_id = ? AND role = 'mirror' AND state = 'ready' AND category<>'' AND id IN ($ph)",
             array_merge([(int) $license['id']], $clean)
         );
         $this->gc((int) $license['id'], 30);
@@ -1346,27 +1413,26 @@ class ProjectCloudService {
             $a = $lic ? $this->access($lic) : ['upload' => false, 'notice' => ''];
             if (!$a['upload']) { throw new CloudFault('CLOUD_READONLY', $a['notice'] !== '' ? $a['notice'] : '这台储存端还没开通云端服务（需 Ultra 会员）', 403); }
         }
-        $this->db->execute('UPDATE pm_cloud_projects SET retain = ? WHERE id = ?', [$on ? 1 : 0, (int) $p['id']]);
-        if (!$on) {
-            // 关掉：镜像全部删掉；还没被接收的离线上传不动，接收后照常清理
-            $this->db->execute("UPDATE pm_cloud_files SET state = 'deleting', note = '已关闭云端保留' WHERE license_id = ? AND project_id = ? AND role = 'mirror' AND state IN ('ready','uploading')", [$lid, (string) $projectId]);
-            $this->gc($lid, 30);
-        }
+        $this->scanTransaction($lid, function() use ($lid,$projectId,$on) {
+            $p=$this->db->fetchOne('SELECT id,share_id FROM pm_cloud_projects WHERE license_id=? AND project_id=?',[$lid,$projectId]);
+            if (!$p) { throw new CloudFault('NOT_FOUND','项目已移除',409); }
+            if (!$on && $this->db->fetchOne("SELECT scope_id FROM pm_cloud_mirror_policy WHERE license_id=? AND kind='share' AND scope_id=?",[$lid,$p['share_id']])) {
+                throw new CloudFault('SHARE_RETAINED','此项目所属共享已开启云端保留，请先关闭共享开关',409);
+            }
+            $this->db->execute("DELETE FROM pm_cloud_mirror_policy WHERE license_id=? AND kind='inherited' AND scope_id=?",[$lid,$projectId]);
+            $this->db->execute('UPDATE pm_cloud_projects SET retain=? WHERE id=?',[$on?1:0,$p['id']]);
+            if (!$on) { $this->queueProjectMirrors($lid,(string)$projectId); }
+        });
+        if (!$on) { $this->gc($lid,30); }
     }
 
     /** 储存端界面上开关云端保留（$on 为 null 只查），返回开着的项目。 */
     public function storageSetRetain(array $license, $projectId, $on) {
-        if (!$this->licenseAllowed($license)) {
-            return ['enabled' => false, 'retain_projects' => []];
+        $enabled=$this->licenseAllowed($license);
+        if ($on !== null && $enabled) {
+            $this->setRetain((int)$license['id'],trim((string)$projectId),$on);
         }
-        if ($on !== null) {
-            $this->setRetain((int) $license['id'], trim((string) $projectId), $on);
-        }
-        $retain = [];
-        foreach ($this->db->fetchAll('SELECT project_id FROM pm_cloud_projects WHERE license_id = ? AND retain = 1', [(int) $license['id']]) ?: [] as $r) {
-            $retain[] = $r['project_id'];
-        }
-        return ['enabled' => true, 'retain_projects' => $retain];
+        return $this->mirrorPolicyState((int)$license['id'],$enabled);
     }
 
     public function summary($licenseId) {
@@ -1432,12 +1498,14 @@ class ProjectCloudService {
 
     public static function ensureTables($db) {
         if (self::$ensured) { return; }
-        \App\Helpers\Schema::once($db, 'pm_cloud', [__FILE__, __DIR__ . '/ScanCloudActions.php'], function () use ($db) { self::createTables($db); });
+        \App\Helpers\Schema::once($db, 'pm_cloud', [__FILE__, __DIR__ . '/ScanCloudActions.php', __DIR__ . '/ProjectShareRetention.php', __DIR__ . '/MirrorUploadQuota.php'], function () use ($db) { self::createTables($db); });
         self::$ensured = true;
     }
 
     private static function createTables($db) {
         self::createScanTables($db);
+        self::createMirrorPolicyTable($db);
+        self::createMirrorQuotaTable($db);
         $db->execute("CREATE TABLE IF NOT EXISTS `pm_cloud_projects` (
             `id` INT(11) NOT NULL AUTO_INCREMENT,
             `license_id` INT(11) NOT NULL,

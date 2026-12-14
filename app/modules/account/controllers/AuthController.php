@@ -25,6 +25,11 @@ class AuthController {
     }
     
     public function loginPost() {
+        if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
+            header('Location: /login', true, 302);
+            return;
+        }
+
         // 验证CSRF令牌
         if (!Security::verifyCsrfToken($_POST['csrf_token'] ?? '')) {
             $_SESSION['error'] = '无效的请求';

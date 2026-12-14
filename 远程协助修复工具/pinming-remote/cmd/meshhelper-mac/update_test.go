@@ -242,6 +242,70 @@ func TestApplicationReplacementCanRestorePreviousBundle(t *testing.T) {
 	}
 }
 
+func TestFormalApplicationRequiresLauncherAndDeveloperID(t *testing.T) {
+	dir := t.TempDir()
+	app := filepath.Join(dir, updateAppName)
+	appFixture(t, app, "0.1.6")
+	info := strings.ReplaceAll(string(plistFixture("0.1.6")), "XTMeshHelperMac", "XTLauncher")
+	info = strings.Replace(info, "</dict>", "<key>CFBundleVersion</key><string>0.1.6</string></dict>", 1)
+	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(info), 0644); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(app, "Contents", "MacOS", "XTLauncher")
+	if err := verifyApp(app, "0.1.6"); err == nil {
+		t.Fatal("accepted application with missing launcher")
+	}
+	if err := os.WriteFile(launcher, []byte("\xcf\xfa\xed\xfe\x0c\x00\x00\x01test"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyApp(app, "0.1.6"); err != nil {
+		t.Fatal(err)
+	}
+	original := command
+	t.Cleanup(func() { command = original })
+	command = func(_ time.Duration, bin string, args ...string) (string, error) {
+		if bin != "/usr/bin/codesign" || args[0] != "--verify" || !strings.Contains(strings.Join(args, " "), "66V43K97HH") {
+			t.Fatalf("unexpected command after Developer ID verification failed: %s %v", bin, args)
+		}
+		return "", errors.New("invalid Developer ID")
+	}
+	if _, err := prepareUserApp(app, filepath.Join(dir, "Applications"), "0.1.6"); err == nil {
+		t.Fatal("accepted an invalid formal signature")
+	}
+}
+
+func TestNotarizedArchiveOnMac(t *testing.T) {
+	archive := os.Getenv("XT_MESH_TEST_NOTARIZED_ARCHIVE")
+	if archive == "" {
+		t.Skip("set XT_MESH_TEST_NOTARIZED_ARCHIVE to test the original formal ZIP on macOS")
+	}
+	version := os.Getenv("XT_MESH_TEST_ARCHIVE_VERSION")
+	dir := t.TempDir()
+	app, err := extractRelease(archive, filepath.Join(dir, "extracted"), version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := filepath.Join(dir, "Applications")
+	target := filepath.Join(apps, updateAppName)
+	appFixture(t, target, "0.1.0")
+	swap, err := prepareUserApp(app, apps, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := command(15*time.Second, "/usr/bin/xcrun", "stapler", "validate", swap.target); err != nil {
+		t.Fatalf("stapled ticket did not survive staging: %s %v", out, err)
+	}
+	if info, err := os.Stat(filepath.Join(swap.target, "Contents", "MacOS", "XTLauncher")); err != nil || info.Mode().Perm() != 0755 {
+		t.Fatalf("launcher is not executable: %v %v", info, err)
+	}
+	if err := swap.rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyApp(target, "0.1.0"); err != nil {
+		t.Fatalf("failed to restore prior application: %v", err)
+	}
+}
+
 func TestLegacyBootstrapNeverStopsRootHelperOrUnrelatedProcess(t *testing.T) {
 	if !ownedUIProcess(" 501 /Users/test/XT tools/XT组网助手.app/Contents/MacOS/XTMeshHelperMac", 501) {
 		t.Fatal("own UI rejected")

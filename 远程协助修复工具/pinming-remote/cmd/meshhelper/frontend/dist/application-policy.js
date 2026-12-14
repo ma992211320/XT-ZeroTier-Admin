@@ -1,6 +1,6 @@
 /* Windows v1 application policy controls. Settings are not an armed status. */
 (function () {
-  const app = () => window.go.main.App;
+  const app = () => window.go.meshdesk.App;
   const el = (id) => document.getElementById(id);
   const ids = ['claude', 'codex'];
   function paths(id) { return el(id + 'Paths').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean); }

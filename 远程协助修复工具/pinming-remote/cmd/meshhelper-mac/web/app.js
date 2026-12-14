@@ -16,9 +16,10 @@ function render(s){
  $('helperVersion').textContent=s.version;
  $('account').textContent=s.loggedIn?(s.username||s.email):'使用网站账号登录，已有套餐和出口选择可以继续使用。';
  $('login').hidden=s.loggedIn;$('logout').hidden=!s.loggedIn;$('version').textContent=s.version;
- $('active').textContent=s.status.active?'正在生效':'未连接';$('active').className='pill'+(s.status.active?' on':'');
- $('current').replaceChildren(document.createTextNode(s.status.active?s.status.label:'本机直连'));
- const small=document.createElement('small');small.textContent=s.status.active?s.status.gateway+' · '+({global:'全局',smart:'智能分流',list:'指定网站'}[s.status.mode]||''):s.status.error||'选择出口后应用';$('current').append(small);
+ const clash=s.status.mode==='clash';
+ $('active').textContent=s.status.active?'正在生效':(clash?'已让路':'未连接');$('active').className='pill'+(s.status.active||clash?' on':'');
+ $('current').replaceChildren(document.createTextNode(clash?'Clash Verge':(s.status.active?s.status.label:'本机直连')));
+ const small=document.createElement('small');small.textContent=clash?(s.status.error||'Clash Verge 已连接，组网助手已关闭'):(s.status.active?s.status.gateway+' · '+({global:'全局',smart:'智能分流',list:'指定网站'}[s.status.mode]||''):s.status.error||'选择出口后应用');$('current').append(small);
  $('ztStatus').textContent=s.zt.online?'在线':'未连接';$('node').textContent=s.zt.node?'本机节点 '+s.zt.node:s.zt.error||'请先安装 ZeroTier';
  $('networks').replaceChildren();for(const n of s.zt.networks||[]){const p=document.createElement('div');p.className='net';p.textContent=(n.name||n.id)+' · '+n.status+'\n'+(n.assignedAddresses||[]).join(', ');$('networks').append(p);}
  const old=$('exit').value;$('exit').replaceChildren();

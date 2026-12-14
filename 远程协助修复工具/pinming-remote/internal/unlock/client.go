@@ -20,6 +20,32 @@ func ExitClient(d *net.Dialer) *http.Client {
 		return d.DialContext(ctx, "tcp4", addr)
 	}}
 	doh := &http.Client{Transport: raw, Timeout: 8 * time.Second}
+	return exitClient(d, func(ctx context.Context, host string) (string, error) {
+		return resolveDoH(ctx, doh, host)
+	})
+}
+
+// ExitClientWithDNS uses the selected exit's numeric endpoint exclusively.
+func ExitClientWithDNS(d *net.Dialer, endpoint string) *http.Client {
+	resolver := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, "tcp4", endpoint)
+		},
+	}
+	return exitClient(d, func(ctx context.Context, host string) (string, error) {
+		addrs, err := resolver.LookupNetIP(ctx, "ip4", host)
+		if err != nil {
+			return "", err
+		}
+		if len(addrs) == 0 {
+			return "", errors.New("出口递归 DNS 未返回 IPv4 地址")
+		}
+		return addrs[0].String(), nil
+	})
+}
+
+func exitClient(d *net.Dialer, resolve func(context.Context, string) (string, error)) *http.Client {
 	tr := &http.Transport{
 		IdleConnTimeout: 30 * time.Second,
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
@@ -28,7 +54,7 @@ func ExitClient(d *net.Dialer) *http.Client {
 				return nil, err
 			}
 			if net.ParseIP(host) == nil {
-				if host, err = resolveDoH(ctx, doh, host); err != nil {
+				if host, err = resolve(ctx, host); err != nil {
 					return nil, err
 				}
 			}

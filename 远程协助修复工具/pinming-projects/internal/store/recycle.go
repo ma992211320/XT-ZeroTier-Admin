@@ -330,6 +330,22 @@ func (s *Store) PurgeRecycleItem(id string) error {
 // 文件工具
 // ---------------------------------------------------------------------------
 
+const copyTempPrefix = ".xt-project-copy-"
+
+// IsCopyTemp recognizes only the storage service's own atomic-copy staging names.
+func IsCopyTemp(name string) bool {
+	const suffix = ".part"
+	if len(name) != len(copyTempPrefix)+16+len(suffix) || !strings.HasPrefix(name, copyTempPrefix) || !strings.HasSuffix(name, suffix) {
+		return false
+	}
+	for _, c := range name[len(copyTempPrefix) : len(name)-len(suffix)] {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -339,18 +355,17 @@ func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	tmp := dst + ".part"
-	out, err := os.Create(tmp)
+	tmp := filepath.Join(filepath.Dir(dst), copyTempPrefix+newID()+".part")
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp)
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
-		_ = os.Remove(tmp)
 		return err
 	}
 	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, dst)

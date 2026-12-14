@@ -18,8 +18,8 @@
 
 ```sh
 python3 router-plugin/build.py --output-dir /tmp/kjrouter-release-1.1.2
-KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.2 python3 tests/router_agent_test.py
-KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.2 python3 tests/router_feed_test.py
+KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.2 python3 tests/router/router_agent_test.py
+KJROUTER_TEST_FEED=/tmp/kjrouter-release-1.1.2 python3 tests/router/router_feed_test.py
 ```
 
 测试使用临时文件、隔离 SQLite 和模拟系统命令。仍需在目标 QWRT 上检查安装、DNS 生效、出口断开恢复及真实跨网段访问。
@@ -97,7 +97,7 @@ beta9 只检查 rpcd 的 luci-base 权限组，部分 QWRT 固件没有此权限
 
 同步 / 诊断、检查更新保留未保存的网络选择。发布源只保留当前清单对应的最新安装包，之后构建自动清理旧安装包。
 
-新增验证：`python3 tests/router_websocket_test.py`、`node tests/router_websocket_browser_test.js`。当前环境禁止创建网络监听 socket，协议测试使用 RFC6455 字节流夹具和模拟连接；已覆盖握手、掩码、分片、二进制/文本、ping/pong、会话隔离、登录权限、过期及清理，尚待 QWRT 实机 TTYD 验收。
+新增验证：`python3 tests/router/router_websocket_test.py`、`node tests/router/router_websocket_browser_test.js`。当前环境禁止创建网络监听 socket，协议测试使用 RFC6455 字节流夹具和模拟连接；已覆盖握手、掩码、分片、二进制/文本、ping/pong、会话隔离、登录权限、过期及清理，尚待 QWRT 实机 TTYD 验收。
 
 ## beta8 XT网络管理界面
 
@@ -218,8 +218,8 @@ python3 router-plugin/build.py
 
 ## 已完成的自动验证与实机验收
 
-自动验证：`tests/router_service_test.php`（隔离 SQLite 和假控制器）、`tests/router_agent_test.py`（模拟系统命令及网站 API）、PHP/Python/JS/shell 语法、签名验证、IPK 文件内容及凭据不入包。
+自动验证：`tests/router/router_service_test.php`（隔离 SQLite 和假控制器）、`tests/router/router_agent_test.py`（模拟系统命令及网站 API）、PHP/Python/JS/shell 语法、签名验证、IPK 文件内容及凭据不入包。
 
-资源缓存和并发转发另有 `tests/router_resource_cache_test.php` 和设备代理并发回归测试。
+资源缓存和并发转发另有 `tests/router/router_resource_cache_test.php` 和设备代理并发回归测试。
 
 这些验证没有登录生产数据库、真实控制器或用户路由器，不能代替实机通过。首次安装请依次检查：菜单显示 → 登录 → 单网络授权 → LAN 电脑访问目标服务 → 多网络切换 → 网站配置同步 → 到期单网断开 → 远程后台 → 下一测试版本升级与重启。旁路由还需验证上游路由或终端网关。

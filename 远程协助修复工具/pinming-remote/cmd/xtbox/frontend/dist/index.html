@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <title>XT盒子</title>
 <link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="remote.css">
 </head>
 <body>
 <header class="topbar" id="windowTitlebar"><span class="window-brand">XT盒子 <small id="titleVersion"></small></span><div class="top-account" aria-label="当前账号与会员状态"><span class="avatar" id="topAvatar" aria-hidden="true">?</span><b id="topName">未登录</b><span class="tier-badge" id="topMember">未登录</span></div><div class="window-controls"><button id="windowMin" aria-label="最小化">−</button><button id="windowMax" aria-label="最大化或还原">□</button><button id="windowClose" aria-label="关闭">×</button></div></header>
@@ -16,8 +15,8 @@
   <nav class="nav">
     <button class="on" data-view="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></svg><span>首页</span></button>
     <button data-view="networks"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></svg><span>网络管理</span></button>
+    <button data-view="mesh"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.4 2.5 13.6 0 16M12 4c-2.5 2.4-2.5 13.6 0 16"/></svg><span>组网</span></button>
     <button data-view="store"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>应用中心</span><b class="badge" id="navBadge" hidden></b></button>
-    <button data-view="remote"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M8 9l-2 2 2 2m8-4 2 2-2 2"/></svg><span>远程协助</span></button>
     <button data-view="devices"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/></svg><span>我的设备</span></button>
     <button data-view="diagnostics"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM8 12l3 3 5-6"/></svg><span>诊断修复</span></button>
     <button data-view="me"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.2 4.2-6.5 8-6.5s7 2.3 8 6.5"/></svg><span>个人中心</span></button>
@@ -61,7 +60,7 @@
       <b>这一页的软件只装在专机上</b>
       <span>专机 = 一直开着、存放项目文件或接着打印机的那台电脑。员工自己用的电脑请到「用户端软件」安装，不要装服务端。</span>
     </div>
-    <p class="hint" id="guestHint" hidden>未登录时只能安装免费软件。<button class="link" data-login>登录</button>后可安装已购买或需要登录的软件，网络锁助手、组网助手、项目管理也会自动用这个账号登录。</p>
+    <p class="hint" id="guestHint" hidden>未登录时只能安装免费软件。<button class="link" data-login>登录</button>后可安装已购买或需要登录的软件。Windows 组网在左侧「组网」；网络锁助手和项目管理打开时也会自动用这个账号登录。</p>
     <div class="grid" id="grid"><p class="muted">正在加载…</p></div>
   </main>
 
@@ -69,33 +68,61 @@
     <div class="home-topline"><span>XT WORKSPACE <span class="home-divider">/</span> <b>网络管理</b></span><span id="networkServiceStatus">正在读取网络状态…</span></div>
     <div class="page-head network-page-head"><div><h1>网络管理</h1><p class="muted">每一个网络，都通向你的工作现场。</p></div><button class="primary" id="joinNetwork">＋ 加入网络</button></div>
     <section class="network-service-card"><div><div class="network-service-title"><h2>ZeroTier One</h2><span class="pill" id="networkServiceBadge">正在读取</span></div><p id="networkServiceInfo" class="muted small">正在读取节点与版本…</p></div><div class="network-service-actions"><button class="sm" data-goto="diagnostics">连接诊断</button><button class="sm" data-network-refresh>刷新状态</button><button class="sm" id="unlockNetworkRemoval">🔒 解锁移除</button><button class="sm" id="authorizeNetwork" hidden>授权读取本机状态</button></div></section>
+    <div id="relayServicePanel" class="network-service-card" hidden>
+      <div><h2>自动中转</h2><p id="relayServiceStatus" class="muted small" role="status"></p></div>
+      <div class="network-service-actions">
+        <button class="sm" type="button" id="repairRelayIdentity" hidden>检查身份权限</button>
+        <button class="sm" type="button" id="toggleRelayService">停用</button>
+      </div>
+    </div>
     <p id="networkReadError" class="network-read-error" role="status" hidden></p>
-    <div class="network-table-wrap"><table class="network-table"><thead><tr><th scope="col">网络名称 / Network ID</th><th scope="col">虚拟 IP</th><th scope="col">连接状态</th><th scope="col">操作</th></tr></thead><tbody id="networkList"><tr><td colspan="4">正在读取本机网络…</td></tr></tbody></table></div>
+    <div class="network-table-wrap"><table class="network-table"><thead><tr><th scope="col">网络名称 / Network ID</th><th scope="col">Moon 服务器</th><th scope="col">虚拟 IP</th><th scope="col">连接状态</th><th scope="col">操作</th></tr></thead><tbody id="networkList"><tr><td colspan="5">正在读取本机网络…</td></tr></tbody></table></div>
     <section id="leftNetworksSection" class="left-networks-section" hidden><div class="panel-head"><h2>已退出的网络</h2><span class="muted small">本机记录 · 重新加入仍可能需要授权</span></div><div id="leftNetworksList" class="home-networks"></div></section>
     <div class="network-info-note"><span aria-hidden="true">ⓘ</span><p>日常使用“暂停连接／恢复连接”，保留网络配置，仅暂停这一条网络的虚拟网卡。暂停会中断该网络的传输，请先结束相关任务。“退出并移除”默认锁定，需先解锁，再确认；退出后仍可从下方重新加入。</p></div>
   </main>
   <main class="view" id="view-devices" hidden><div class="home-topline"><span>XT WORKSPACE <span class="home-divider">/</span> <b>我的设备</b></span></div><div class="page-head device-page-head"><div><h1>我的设备</h1><p class="muted">跨越距离，协作就在眼前。</p></div><button id="refreshDevices">↻ 刷新设备</button></div><p id="deviceNotice" class="muted small" role="status" hidden></p><label class="device-filter"><input type="checkbox" id="showDisabledDevices"> 显示已停用设备</label><div class="device-card-grid" id="deviceGrid"></div></main>
-  <main class="view" id="view-diagnostics" hidden><div class="page-head"><h1>诊断修复</h1><button class="primary" id="runDiagnosis">重新检查</button></div><div id="diagnosisList" class="panel"></div><div class="diagnosis-actions"><button id="startNetworkService" class="primary" hidden>启动 ZeroTier 服务</button><button id="retryNetworkStatus">重新读取状态</button><button id="openRepairTool">进入远程协助</button></div><p class="muted">先检查本机服务、网络授权和 IP 分配。需要进一步协助时，直接进入左侧远程协助页面。</p><button data-goto="store" data-scope="common">打开通用工具</button></main>
-  <main class="view" id="view-remote" hidden>
-    <div class="page-head"><div><h1>远程协助</h1><p class="muted">连接另一台电脑，或邀请对方协助你</p></div><div class="remote-actions"><button id="remoteDiagnostics">复制诊断信息</button><button id="remoteRefresh">刷新状态</button></div></div>
-    <section class="panel remote-setup"><div><strong id="remoteServiceBadge">正在读取</strong><p id="remoteMessage" class="muted" role="status">正在检查本机组件…</p><p id="remoteProgress" class="muted" hidden></p></div><div class="remote-actions"><button class="primary" id="remoteEnable">启用远程协助</button><button id="remoteDisable" hidden>停用后台协助</button></div></section>
-    <div class="remote-columns">
-      <section class="panel"><h2>你的桌面</h2><label>本机设备 ID</label><div class="remote-id" id="remoteID">—</div><label>连接密码</label><div class="remote-actions"><strong id="remotePassword">未设置</strong><button class="sm" id="remoteShowPassword" disabled>显示</button><button class="sm" id="remoteResetPassword" disabled>更换密码</button></div><p class="muted small">连接密码仅提供给可信任的人。邀请信息不包含密码。</p><button id="remoteInvite" disabled>复制邀请信息</button></section>
-      <section class="panel"><h2>控制远程桌面</h2><label for="remotePeer">对方设备 ID</label><input id="remotePeer" placeholder="输入对方 6–16 位数字 ID" inputmode="numeric" autocomplete="off" maxlength="40"><label for="remoteMode">连接方式</label><select id="remoteMode"><option value="consent">申请授权 · 等待对方确认</option><option value="password">密码连接</option></select><div id="remotePeerPasswordRow" hidden>请在会话窗口输入对方的连接密码。</div><div class="remote-actions"><button class="primary" id="remoteConnect" disabled>连接远程桌面</button><button id="remoteFile" disabled>文件传输</button></div><p class="muted small">远程画面和文件传输在独立会话窗口打开。切换盒子页面不会中断会话。</p></section>
-    </div>
-    <section id="hostedRemoteSession" hidden><div class="remote-actions"><h2>远程桌面</h2><button id="closeHostedRemote">结束会话</button></div><div id="hostedRemoteSurface" style="height:52vh;background:#171b20"></div></section>
-    <section class="panel"><h2>同账号设备</h2><button id="bindRemoteDevice">绑定本机</button><div id="remoteAccountList" aria-live="polite"></div></section>
-    <div class="remote-tabs"><button id="remoteRecent" class="on" aria-pressed="true">最近发起</button><button id="remoteFavorites" aria-pressed="false">收藏设备</button></div><p class="muted small">仅记录本机发起连接的时间，不代表对方已在线或连接成功。</p><div id="remoteHistory" class="remote-history"></div>
-    <p class="muted small remote-credit">由 RustDesk 远程组件提供支持 · <button class="sm" id="remoteSource">组件源代码</button></p>
+  <main class="view" id="view-diagnostics" hidden>
+    <div class="page-head"><h1>诊断修复</h1><button class="primary" id="runDiagnosis">重新检查</button></div>
+    <p id="diagnosisFeedback" class="muted small" role="status" hidden></p>
+    <div id="diagnosisList" class="diagnosis-list"><p class="muted">正在读取本机状态…</p></div>
+    <section id="diagnosisRelay" class="panel" hidden>
+      <h2>自动中转</h2>
+      <p id="diagnosisRelayStatus" class="muted small"></p>
+      <button id="diagnosisIdentity" class="sm" hidden>检查身份权限</button>
+    </section>
+    <div class="diagnosis-actions"><button id="openMesh">检查出口</button></div>
+  </main>
+  <main class="view" id="view-mesh" hidden>
+    <section id="meshNotice" class="panel mesh-notice">
+      <div role="status">
+        <h2 id="meshNoticeTitle">正在检查本机组网组件…</h2>
+        <p class="muted" id="meshNoticeDetail" hidden></p>
+      </div>
+      <button class="sm" id="meshRecheck" hidden>重新检测</button>
+    </section>
+    <div id="meshHost" hidden></div>
   </main>
 
-  <main class="view" id="view-settings" hidden><div class="page-head"><h1>设置</h1></div><section class="panel"><h2>外观与性能</h2><label class="setting-row"><span>首页网络信号动画</span><input id="sceneAnimation" type="checkbox" checked></label><p class="muted small">图形保持固定，不跟随鼠标。关闭动画可降低资源占用。</p></section><section class="panel"><h2>安全</h2><form id="remoteSafetyForm"><label for="remoteSafetyPassword">本机远程协助安全密码</label><input type="password" id="remoteSafetyPassword" required autocomplete="new-password"><label for="remoteSafetyConfirm">再次输入安全密码</label><input type="password" id="remoteSafetyConfirm" required autocomplete="new-password"><button type="submit" id="remoteSafetySave">保存安全密码</button></form><p class="muted small">用于其他电脑连接本机。每台被控电脑独立设置。</p></section><section class="panel" id="aboutBox"><div class="panel-head"><h2>关于 XT盒子</h2><span id="aboutVer"></span></div><p class="muted">网络与应用，一处管理。</p><p class="muted small">检查更新请使用左下角入口。</p></section></main>
+  <main class="view" id="view-settings" hidden><div class="page-head"><h1>设置</h1></div>
+    <section class="panel">
+      <h2>下载与安装位置</h2>
+      <form id="installLocationsForm" class="install-locations">
+        <label for="downloadLocation">下载目录</label>
+        <div class="location-field"><input id="downloadLocation" type="text" autocomplete="off" spellcheck="false"><button id="browseDownloadLocation" type="button">浏览</button></div>
+        <label for="appInstallLocation">默认安装目录</label>
+        <div class="location-field"><input id="appInstallLocation" type="text" autocomplete="off" spellcheck="false"><button id="browseAppInstallLocation" type="button">浏览</button></div>
+        <p class="muted small">新装的 XT 软件各用一个子文件夹。已安装的软件升级时沿用原位置，ZeroTier 等 MSI 软件使用各自安装器的位置。</p>
+        <div class="location-actions"><button type="submit" class="primary">保存目录</button><button type="button" id="resetInstallLocations">恢复默认</button></div>
+      </form>
+      <p id="installLocationsStatus" class="small" role="status" hidden></p>
+    </section>
+    <section class="panel"><h2>外观与性能</h2><label class="setting-row"><span>首页网络信号动画</span><input id="sceneAnimation" type="checkbox" checked></label><p class="muted small">图形保持固定，不跟随鼠标。关闭动画可降低资源占用。</p></section><section class="panel" id="aboutBox"><div class="panel-head"><h2>关于 XT盒子</h2><span id="aboutVer"></span></div><p class="muted">网络与应用，一处管理。</p><p class="muted small">检查更新请使用左下角入口。</p></section></main>
   <!-- 个人中心 -->
   <main class="view" id="view-me" hidden>
     <div class="page-head"><h1>个人中心</h1><button class="ghost" data-refresh>刷新权益</button></div><p id="profileRefreshNotice" class="muted small" role="status" hidden></p>
     <section class="panel login-panel" id="meLogin" hidden>
       <h2>登录本站账号</h2>
-      <p class="muted">和网站同一个账号。登录后可以安装已购买的软件，网络锁助手、组网助手、XT项目管理打开时也会自动登录。</p>
+      <p class="muted">和网站同一个账号。登录后可以安装已购买的软件。Windows 组网在左侧「组网」；网络锁助手和 XT项目管理打开时也会自动登录。</p>
       <form class="login-form" id="loginForm">
         <input id="email" type="email" placeholder="邮箱" autocomplete="username" required>
         <input id="password" type="password" placeholder="密码" autocomplete="current-password" required>
@@ -127,9 +154,10 @@
       </section>
 
       <section class="panel">
-        <div class="panel-head"><h2>网站功能</h2><span class="muted small">在浏览器打开，自动登录</span></div>
+        <div class="panel-head"><h2>网站功能</h2><span class="muted small">在浏览器打开</span></div>
         <div class="links">
           <button data-web="/user/dashboard">用户中心</button>
+          <button data-web="/user/membership">网站会员中心</button>
           <button data-web="/user/networks">我的网络</button>
           <button data-web="/user/orders">订单记录 / 消费明细</button>
           <button data-web="/user/platform-mall">平台商城</button>
@@ -138,7 +166,7 @@
       </section>
     </div>
 
-    <section class="panel"><div class="panel-head"><h2>账户操作</h2><button class="sm danger-text" id="logoutBtn" hidden>退出登录</button></div><p class="muted small">退出盒子不影响已经自动登录的其他软件。</p></section>
+    <section class="panel"><div class="panel-head"><h2>账户操作</h2><button class="sm danger-text" id="logoutBtn" hidden>退出登录</button></div><p class="muted small">内置组网与盒子共用登录。独立软件各自保持登录。</p></section>
   </main>
 </div>
 
@@ -177,12 +205,20 @@
   </div>
 </div>
 
+<dialog id="projectsManualDialog" aria-labelledby="projectsManualTitle">
+  <header>
+    <h2 id="projectsManualTitle">XT项目管理使用手册</h2>
+    <form method="dialog"><button type="submit" class="sm" autofocus>关闭</button></form>
+  </header>
+  <iframe id="projectsManualFrame" title="XT项目管理首次使用说明" allow="clipboard-write"></iframe>
+</dialog>
+
 <div class="toast" id="toast" hidden></div>
 <script src="app.js"></script>
 <script src="network-ui.js"></script>
 <script src="network-scene.js"></script>
 <script src="window-chrome.js"></script>
 <script src="running-ui.js"></script>
-<script src="remote-ui.js"></script>
+<script src="mesh-boot.js"></script>
 </body>
 </html>

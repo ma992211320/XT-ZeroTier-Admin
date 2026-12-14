@@ -4,7 +4,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GO_BIN="${GO_BIN:-go}"
-VER="${1:-0.1.2}"
+VER="${1:-0.1.3}"
 OUT="${MESH_MAC_OUTPUT:-$ROOT/mac-mesh/dist}"
 if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo '版本号应为 x.y.z' >&2; exit 1; fi
 if [[ ! -f "$ROOT/cmd/meshhelper-mac/assets/manifest.json" ]]; then
@@ -15,18 +15,19 @@ TMP="$(mktemp -d /tmp/xtmesh-mac-build.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/src/cmd" "$TMP/src/internal" "$OUT"
 cp -R "$ROOT/cmd/meshhelper-mac" "$TMP/src/cmd/"
-for pkg in meshagent meshroute meshrule meshmac; do cp -R "$ROOT/internal/$pkg" "$TMP/src/internal/"; done
-cp "$ROOT/mac-mesh/go.mod" "$TMP/src/go.mod"
+for pkg in meshagent meshroute meshrule meshmac meshtunaddr; do cp -R "$ROOT/internal/$pkg" "$TMP/src/internal/"; done
+cp "$ROOT/go.mod" "$ROOT/go.sum" "$TMP/src/"
 cd "$TMP/src"
 GOTOOLCHAIN=local "$GO_BIN" test ./internal/meshmac ./internal/meshagent ./internal/meshroute ./internal/meshrule ./cmd/meshhelper-mac
 APP="$TMP/测试版-XT组网助手-Mac-CS$VER/XT组网助手.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO_BIN" build -buildvcs=false -trimpath -ldflags="-s -w -X main.AppVersion=$VER" -o "$APP/Contents/MacOS/XTMeshHelperMac" ./cmd/meshhelper-mac
+GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO_BIN" build -buildvcs=false -trimpath -o "$APP/Contents/MacOS/XTLauncher" ./cmd/meshhelper-mac/launcher
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>XTMeshHelperMac</string>
+<key>CFBundleExecutable</key><string>XTLauncher</string>
 <key>CFBundleIdentifier</key><string>com.xt.meshmac.ui</string>
 <key>CFBundleName</key><string>XT组网助手</string>
 <key>CFBundleDisplayName</key><string>XT组网助手</string>

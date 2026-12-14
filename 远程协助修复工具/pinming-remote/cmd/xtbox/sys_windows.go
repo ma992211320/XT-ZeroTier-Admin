@@ -5,8 +5,11 @@ package main
 // 系统相关：注册表查安装、以管理员身份运行安装包/卸载程序并等它结束、打开程序。
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,6 +105,8 @@ func handleElevated(t *elevate.Task) {
 
 func doTask(name string, args []string) error {
 	switch name {
+	case "box-relay-service":
+		return setRelayEnabledAdmin(args)
 	case "xt-engine-enable", "xt-engine-disable", "box-remote-enable", "box-remote-disable", "box-remote-password":
 		return boxRemoteAdmin(name, args)
 	case "box-app-stop-service":
@@ -118,12 +123,17 @@ func doTask(name string, args []string) error {
 		return nil
 	case "box-zt-network":
 		return changeNetworkAdmin(args)
+	case "box-zt-moon":
+		if len(args) != 1 {
+			return errors.New("加入 Moon 的参数无效")
+		}
+		return orbitNetworkMoon(args[0], winsys.RunZeroTierCli)
 	case "box-install":
-		// args: 安装包路径、形态 setup/msi、静默参数
-		if len(args) != 3 {
+		// 安装包路径、形态、静默参数、目标目录、清单校验值。
+		if len(args) != 5 {
 			return errors.New("参数不对")
 		}
-		return runInstaller(args[0], args[1], args[2])
+		return runInstaller(args[0], args[1], args[2], args[3], args[4])
 	case "box-uninstall":
 		// args: 卸载项名、显示名称开头、静默参数。卸载命令在管理员进程里重新从注册表读，不接收外面传的命令行
 		if len(args) != 3 {
@@ -145,22 +155,78 @@ func doTask(name string, args []string) error {
 	return errors.New("未知的管理员任务: " + name)
 }
 
-// runInstaller 只运行盒子下载目录里的安装包。
-func runInstaller(path, kind, extra string) error {
-	rel, err := filepath.Rel(cacheDir(), path)
-	if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-		return errors.New("安装包位置不对")
-	}
+// Verify a private copy before running it with administrator privileges. The
+// download directory can be writable by other users.
+func runInstaller(path, kind, extra, target, expectedHash string) error {
+	ext := ".exe"
 	if kind == "msi" {
-		sys := filepath.Join(os.Getenv("SystemRoot"), "System32", "msiexec.exe")
-		return runWait(sys, `"`+sys+`" /i "`+path+`" `+extra, 20*time.Minute)
+		ext = ".msi"
 	}
-	return runWait(path, `"`+path+`" `+extra, 20*time.Minute)
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ext) {
+		return errors.New("安装包路径或类型不正确")
+	}
+	if target != "" {
+		var err error
+		target, err = normalizeLocation(target)
+		if err != nil {
+			return err
+		}
+		extra += " " + windows.EscapeArg("/DIR="+target)
+	}
+	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return err
+	}
+	staging, err := os.MkdirTemp(programFiles, "XTBox-setup-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+	setup := filepath.Join(staging, "setup"+ext)
+	if err := stageInstaller(path, setup, expectedHash); err != nil {
+		return err
+	}
+	line := windows.EscapeArg(setup) + " " + extra
+	if kind == "msi" {
+		systemDir, err := windows.GetSystemDirectory()
+		if err != nil {
+			return err
+		}
+		msi := filepath.Join(systemDir, "msiexec.exe")
+		return runWaitIn(staging, msi, windows.EscapeArg(msi)+" /i "+line, 20*time.Minute)
+	}
+	return runWaitIn(staging, setup, line, 20*time.Minute)
+}
+
+func stageInstaller(source, dest, expectedHash string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	hash := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(out, hash), in)
+	if err := errors.Join(copyErr, out.Close()); err != nil {
+		return err
+	}
+	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), expectedHash) {
+		return errors.New("安装包校验失败，请重新下载")
+	}
+	return nil
 }
 
 // runWait 按原样命令行启动并等结束。0、3010（要重启）、1641（已安排重启）算成功。
 func runWait(exe, cmdline string, timeout time.Duration) error {
+	return runWaitIn("", exe, cmdline, timeout)
+}
+
+func runWaitIn(dir, exe, cmdline string, timeout time.Duration) error {
 	cmd := exec.Command(exe)
+	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: cmdline}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动失败：%v", err)

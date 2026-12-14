@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>XT组网助手 · Mac</title><link rel="stylesheet" href="/style.css"></head>
-<body><header><div class="brand">XT<span>组网助手</span><small>Mac · Apple 芯片 · 测试版</small></div><a href="https://zero.kj1001.top/user/networks" target="_blank" rel="noreferrer">网站管理 ↗</a></header>
+<body><header><div class="brand">XT<span>组网助手</span><small>Mac · Apple 芯片</small></div><a href="https://zero.kj1001.top/user/networks" target="_blank" rel="noreferrer">网站管理 ↗</a></header>
 <main>
 <section class="hero"><span class="eyebrow">让你的 Mac 加入同一张网</span><h1>在任何地方，连回你的网络。</h1><p>连接 ZeroTier，选择服务器出口。国内直连、国外走出口，也可以只让指定网站走出口。</p></section>
 <p id="message" role="status"></p>
@@ -9,12 +9,12 @@
 <section class="card" id="accountCard" hidden><div class="heading"><h2>平台账号</h2><button id="logout" hidden>退出登录并恢复直连</button></div><p id="account"></p><form id="login"><input id="email" type="email" placeholder="账号邮箱" autocomplete="username" required><input id="password" type="password" placeholder="密码" autocomplete="current-password" required><button class="primary">登录</button></form></section>
 <div class="columns" id="content" hidden>
 <div>
-<section class="card"><div class="heading"><h2>本机出口</h2><span id="active" class="pill">未连接</span></div><div id="current" class="current">正在读取…</div><label for="exit">选择出口</label><select id="exit"></select><div class="actions"><button id="choose" class="primary">应用出口</button><button id="disconnect">恢复直连</button><button id="refresh">立即检查</button></div><p id="quota" class="muted"></p><p class="muted">退出登录或恢复直连时，会恢复连接前保存的 DNS。连接期间请关闭其他 VPN 的 TUN/增强模式。</p></section>
-<section class="card"><h2>分流方式</h2><form id="rules"><select id="mode"><option value="smart">智能分流 · 国内直连，国外走出口</option><option value="global">全局 · IPv4 外网流量走出口</option><option value="list">指定网站 · 其余直连</option></select><label for="items">额外走出口的网站，每行一条</label><textarea id="items" rows="5" placeholder="google.com&#10;chatgpt.com&#10;github.com"></textarea><button class="primary">保存分流方式</button></form><p class="muted">网站后台给本机设置的分流方式优先于本机设置。首版接管 IPv4；不提供 IPv6 隧道。</p></section>
+<section class="card"><div class="heading"><h2>本机出口</h2><span id="active" class="pill">未连接</span></div><div id="current" class="current">正在读取…</div><label for="exit">选择出口</label><select id="exit"></select><div class="actions"><button id="choose" class="primary">应用出口</button><button id="disconnect">恢复直连</button><button id="refresh">立即检查</button></div><p id="quota" class="muted"></p><p class="muted">退出登录或恢复直连时，会恢复连接前保存的 DNS。Clash Verge 处于连接状态时，组网助手会关闭自己的接管，Clash 断开后自动恢复所选出口。其他 VPN 的增强模式仍需先关闭。</p></section>
+<section class="card"><h2>分流方式</h2><form id="rules"><select id="mode"><option value="smart">智能分流 · 国内直连，国外走出口</option><option value="global">全局 · IPv4 外网流量走出口</option><option value="list">指定网站 · 其余直连</option></select><label for="items">额外走出口的网站，每行一条</label><textarea id="items" rows="5" placeholder="google.com&#10;chatgpt.com&#10;github.com"></textarea><button class="primary">保存分流方式</button></form><p class="muted">网站后台给本机设置的分流方式优先于本机设置。智能分流时，国内网站用国内 DNS，其余域名经出口解析；全局模式的 DNS 全部经出口解析。只接管 IPv4。</p></section>
 </div>
 <div>
 <section class="card"><div class="heading"><h2>ZeroTier</h2><span id="ztStatus" class="pill">检测中</span></div><p id="node" class="mono"></p><div id="networks"></div><form id="join"><label for="networkID">加入网络</label><input id="networkID" placeholder="16 位网络 ID" maxlength="16" required><button>加入网络</button></form><p class="muted">未安装时，先安装官方 Mac 客户端。加网后需管理员授权本机。</p><a href="https://www.zerotier.com/download/" target="_blank" rel="noreferrer">下载官方 ZeroTier ↗</a></section>
 <section class="card"><h2>连接诊断</h2><p class="muted">版本、当前出口和内核日志用于排查连接问题。</p><button id="diagnose">查看诊断</button><pre id="diagnostics" hidden></pre></section>
 </div></div>
-<footer>XT组网助手 Mac 测试版 <span id="version"></span> · 本页面仅监听本机地址</footer>
+<footer>XT组网助手 Mac <span id="version"></span> · 本页面仅监听本机地址</footer>
 </main><script src="/app.js"></script></body></html>

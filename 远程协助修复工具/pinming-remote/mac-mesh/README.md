@@ -1,4 +1,4 @@
-# XT组网助手 Mac 测试版 0.1.2
+# XT组网助手 Mac 测试版 0.1.3
 
 适用于 macOS 12+、Apple 芯片（arm64）。应用打开本机管理页面，后台通过
 LaunchDaemon 运行。账号、套餐、网络、出口和网站管理与 Windows/Linux 版共用。
@@ -43,8 +43,7 @@ LaunchDaemon 运行。账号、套餐、网络、出口和网站管理与 Window
 5. 登录平台账号，输入网络 ID 加网，由管理员授权，然后选择出口并应用。
 6. 可以选全局（IPv4）、智能分流、指定网站。网站为本机指定的模式优先。
 
-连接前关闭其他代理/VPN 的 TUN 或增强模式。程序检测到另一条 TUN 正在接管
-外网时会拒绝启用，不会停止其他软件。
+Clash Verge 处于连接状态（TUN 或指向它的系统代理已开启）时，组网助手关闭自己的接管并恢复本机 DNS；Clash 断开后，已选出口会自动恢复。Clash 只是打开、但没有连接时，组网助手继续工作。其他 VPN 的 TUN 或增强模式仍需先关闭，程序不会停掉那些软件。
 
 ## 网络恢复
 
@@ -85,10 +84,24 @@ GO_BIN=/path/to/go bash mac-mesh/build.sh 0.1.2
 Go 1.25+；标准库构建，单独 staging 模块，避免主项目的 Windows/Wails 依赖。
 Linux 可交叉编译；输出到 `mac-mesh/dist/`。可在 Mac 运行同一脚本。
 
-发布：`python3 mac-mesh/publish.py 0.1.2`。签名私钥在网站目录之外，默认
+## 正式签名版发布
+
+在 Mac 上完成 Developer ID 签名、Apple 公证及钉票。在线更新 ZIP 顶层只放
+`XT组网助手.app`，面向用户的安装 ZIP 可以另外附带使用说明。以下两次发布均应使用
+通过实机升级验收的同一个 ZIP 文件。
+
+```bash
+# 在服务器私有目录生成并校验候选清单
+python3 mac-mesh/publish.py 0.1.7 --archive /path/to/online.zip --stage-dir /tmp/xtmesh-candidate --notes '版本说明'
+# 实机验收通过后，发布正式清单
+python3 mac-mesh/publish.py 0.1.7 --archive /path/to/online.zip --notes '版本说明'
+```
+
+正式版读取 `downloads/xtmesh-mac/update-signed.json`。旧客户端使用原有
+`update.json`，需先从官网手动安装支持正式签名包的版本。发布脚本先上传不可变的
+版本 ZIP，再原子替换签名清单。签名私钥在网站目录之外，默认
 `/root/.config/xtmesh-mac/release-key.pem`，也可用 `XT_MESH_MAC_SIGNING_KEY` 指定。
-发布脚本校验私钥对应的公钥与客户端固定公钥一致；包文件不可覆盖，更新清单
-`downloads/xtmesh-mac/update.json` 以单个签名封装原子替换。不要重新生成现有发布私钥。
+保留现有发布私钥与客户端公钥配对。
 
 源码中的本机端口接续协议 v1 使用继承的 listener、锁和管道文件描述符；
 未来版本必须保持 `--restart-ui` 的 FD 3/4/5/6 约定兼容。真实 Mac 上的

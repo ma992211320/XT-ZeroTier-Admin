@@ -101,7 +101,7 @@ let state = {
   shareFilter: '',
   typeFilter: '',
   projQ: '',
-  cloud: { enabled: false, retain: new Set() }, // 项目云端：开着「云端保留」的项目
+  cloud: { known: false, enabled: false, retain: new Set(), shares: new Set(), individual: new Set(), progress: {}, service: '', shareSupport: false }, // 项目云端：开着「云端保留」的项目
   projScroll: 0,
   panelTokenSet: false,
   account: { loggedIn: false, user: {} },
@@ -729,12 +729,14 @@ async function loadShares() {
       : `<div class="share-cats">
            <div><span class="hint">业务类型</span> ${(s.types && s.types.length) ? catPills(s.types) : '<span class="type-none">未分类</span>'}</div>
            <div><span class="hint">项目分类</span> ${catPills(s.categories)}</div>
+           <div class="hint" data-mirror-share-status>正在获取云端状态…</div>
          </div>`;
     const more = scan
       ? `<button type="button" data-act="scancloud" disabled>云端</button>
           <button type="button" data-act="rebind">更换路径</button>
           <button type="button" class="danger" data-act="del">删除</button>`
-      : `<button type="button" data-act="types">改业务类型</button>
+      : `<button type="button" data-act="sharemirror" disabled>共享云端保留</button>
+          <button type="button" data-act="types">改业务类型</button>
           <button type="button" data-act="edit">改分类</button>
           <button type="button" data-act="keep">改版本</button>
           <button type="button" data-act="nocreate">${s.noCreate ? '允许新建' : '禁止新建'}</button>
@@ -752,7 +754,7 @@ async function loadShares() {
     <tr data-id="${esc(s.id)}" class="${state.shareFilter === s.id ? 'on' : ''}">
       <td><b>${esc(s.name)}</b></td>
       <td>${scan ? '扫描' : '项目'}</td>
-      <td class="cats">${mid}</td>
+      <td class="cats">${mid}<button type="button" class="sync-detail-link" data-act="syncdetails">同步明细</button></td>
       <td class="num">${scan ? '—' : (s.keepVer || '')}</td>
       <td>${scan ? '禁止' : (s.noCreate ? '禁止' : '允许')}</td>
       <td class="num">${scan ? '—' : (countByShare[s.id] || 0)}</td>
@@ -772,7 +774,9 @@ async function loadShares() {
     if (act === 'rename') return renameShare(sh);
     if (act === 'keep') return editKeepVer(sh);
     if (act === 'nocreate') return toggleShareNoCreate(sh);
+    if (act === 'syncdetails') return openSyncDetails(sh.kind === 'scan' ? 'scan' : 'share', sh);
     if (act === 'scancloud') return toggleScanCloud(sh);
+    if (act === 'sharemirror') return toggleShareMirror(sh);
     if (act === 'rebind') return rebindScanShare(sh);
     if (act === 'open') {
       if (sh.kind === 'scan') return openScanShare(sh);
@@ -818,13 +822,202 @@ async function loadShares() {
 }
 
 
+let stopSyncDetails;
+
+function trackSyncCounts(dialog, scope) {
+  const title = $('syncCountTitle'), note = $('syncCountNote'), transfer = $('syncCountTransfer');
+  const fields = { synced: $('syncCountSynced'), unsynced: $('syncCountUnsynced'), checking: $('syncCountChecking') };
+  const format = new Intl.NumberFormat('zh-CN');
+  const validCount = n => Number.isSafeInteger(n) && n >= 0;
+  let revision = 0, pending = false, timer, nextPoll = 0;
+
+  function clear() {
+    for (const el of Object.values(fields)) el.textContent = '—';
+    title.textContent = '文件统计';
+    transfer.hidden = true;
+    transfer.textContent = '';
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (dialog.open && !document.hidden && !pending) {
+      timer = setTimeout(() => refresh(), Math.max(0, nextPoll - Date.now()));
+    }
+  }
+  async function refresh(newScope = false) {
+    if (!dialog.open || (pending && !newScope)) return;
+    clearTimeout(timer);
+    const request = ++revision;
+    if (newScope) clear();
+    pending = true;
+    note.textContent = '正在读取文件统计…';
+    try {
+      const [kind, id] = scope();
+      const counts = await api().GetSyncDetailCounts(kind, id);
+      if (!dialog.open || request !== revision) return;
+      if (!counts || typeof counts.complete !== 'boolean' || !Object.keys(fields).every(key => validCount(counts[key]))) {
+        throw new Error('文件统计暂不可用');
+      }
+      const total = counts.synced + counts.unsynced + counts.checking;
+      const label = kind === 'project' ? '项目' : '共享';
+      title.textContent = counts.complete ? label + '文件 · 共 ' + format.format(total) + ' 个'
+        : total ? label + '文件 · 已统计 ' + format.format(total) + ' 个' : label + '文件 · 暂无完整统计';
+      for (const [key, el] of Object.entries(fields)) {
+        el.textContent = counts.complete || counts[key] > 0 ? format.format(counts[key]) : '—';
+      }
+      transfer.hidden = !validCount(counts.transferLeft);
+      transfer.textContent = transfer.hidden ? '' : counts.transferLeft > 0
+        ? '本轮待传 ' + format.format(counts.transferLeft) + ' 个文件' : '本轮文件已就绪，等待核验或发布';
+      note.textContent = counts.note || (counts.complete ? '' : '统计尚不完整，显示当前已盘点的文件。');
+    } catch (error) {
+      if (!dialog.open || request !== revision) return;
+      clear();
+      note.textContent = String(error?.message || error || '文件统计暂不可用') + '。点「刷新」重试。';
+    } finally {
+      if (request === revision) {
+        pending = false;
+        nextPoll = Date.now() + 60_000;
+        schedule();
+      }
+    }
+  }
+  document.addEventListener('visibilitychange', schedule);
+  return {
+    refresh,
+    stop() {
+      revision++;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedule);
+    },
+  };
+}
+
+function openSyncDetails(source, target) {
+  if (stopSyncDetails) stopSyncDetails();
+  const dialog = $('syncDetails');
+  const project = $('syncDetailProject'), filter = $('syncDetailFilter'), search = $('syncDetailSearch');
+  const prev = $('syncDetailPrev'), next = $('syncDetailNext'), retry = $('syncDetailRetry');
+  const notice = $('syncDetailNotice'), page = $('syncDetailPage'), rows = $('syncDetailRows');
+  const labels = { synced: '已同步', unsynced: '未同步', checking: '待核对' };
+  let cursors = [''], nextCursor = '', revision = 0, timer, composing = false;
+  const share = source === 'share';
+  $('syncDetailScope').textContent = target.name;
+  $('syncDetailProjectField').hidden = !share;
+  project.replaceChildren();
+  if (share) {
+    project.add(new Option('全部项目', ''));
+    for (const p of state.projects || []) {
+      if (p.shareId === target.id) project.add(new Option(p.name, p.id));
+    }
+  }
+  filter.value = 'all';
+  search.value = '';
+  if (!dialog.open) dialog.showModal();
+  const scope = () => share && project.value ? ['project', project.value] : [source, target.id];
+  const counts = trackSyncCounts(dialog, scope);
+  function busy() {
+    clearTimeout(timer);
+    revision++;
+    nextCursor = '';
+    prev.disabled = next.disabled = true;
+    retry.hidden = true;
+    notice.textContent = '正在读取…';
+    page.textContent = '';
+    rows.replaceChildren();
+    $('syncDetailList').scrollTop = 0;
+  }
+  async function load(firstPage = false) {
+    if (!dialog.open) return;
+    busy();
+    if (firstPage) cursors = [''];
+    const request = revision;
+    const [kind, id] = scope();
+    const query = { filter: filter.value, search: search.value.trim(), after: cursors[cursors.length - 1], limit: 100 };
+    const current = () => dialog.open && request === revision;
+    try {
+      const result = await api().GetSyncDetails(kind, id, query);
+      if (!current()) return;
+      if (!result || (result.rows != null && !Array.isArray(result.rows))) throw new Error('明细读取不完整，请刷新。');
+      const files = result.rows || [];
+      for (const file of files) {
+        const row = rows.insertRow();
+        const path = row.insertCell();
+        if (kind === 'share' && file.project) {
+          const name = document.createElement('small');
+          name.textContent = file.project;
+          path.appendChild(name);
+        }
+        path.appendChild(document.createTextNode(file.path));
+        const cell = row.insertCell();
+        const status = document.createElement('span');
+        status.className = 'sync-detail-state';
+        status.dataset.status = file.status;
+        status.textContent = labels[file.status] || '待核对';
+        cell.appendChild(status);
+        if (file.reason) {
+          const reason = document.createElement('small');
+          reason.textContent = file.reason;
+          cell.appendChild(reason);
+        }
+        row.insertCell().textContent = Number.isFinite(file.size) && file.size >= 0 ? fmtSize(file.size) : '—';
+      }
+      const messages = result.note ? [result.note] : [];
+      nextCursor = result.next || '';
+      if (nextCursor && cursors.includes(nextCursor)) {
+        nextCursor = '';
+        messages.push('分页位置已失效，请刷新后重新查看。');
+      }
+      if (files.length === 0) messages.push(nextCursor ? '本页没有符合条件的文件，可继续翻页。' : '当前条件下没有文件记录。');
+      notice.textContent = messages.join(' ');
+      page.textContent = '第 ' + cursors.length + ' 页 · 本页 ' + files.length + ' 项';
+      next.disabled = !nextCursor;
+    } catch (error) {
+      if (!current()) return;
+      rows.replaceChildren();
+      notice.textContent = String(error?.message || error || '读取明细失败，请重试。');
+      retry.hidden = false;
+    }
+    prev.disabled = cursors.length < 2;
+  }
+  function queueSearch() {
+    busy();
+    if (!composing) timer = setTimeout(() => load(true), 250);
+  }
+  project.onchange = () => { load(true); counts.refresh(true); };
+  filter.onchange = () => load(true);
+  $('syncDetailRefresh').onclick = () => { load(true); counts.refresh(); };
+  const startComposition = () => { composing = true; busy(); };
+  const finishComposition = () => { composing = false; queueSearch(); };
+  search.addEventListener('compositionstart', startComposition);
+  search.addEventListener('compositionend', finishComposition);
+  search.oninput = queueSearch;
+  search.onkeydown = event => {
+    if (event.key === 'Enter' && !composing && !event.isComposing) { event.preventDefault(); load(true); }
+  };
+  prev.onclick = () => { if (cursors.length > 1) { cursors.pop(); load(); } };
+  next.onclick = () => { if (nextCursor) { cursors.push(nextCursor); load(); } };
+  retry.onclick = () => load();
+  $('syncDetailClose').onclick = () => dialog.close();
+  stopSyncDetails = () => {
+    counts.stop();
+    clearTimeout(timer);
+    revision++;
+    search.removeEventListener('compositionstart', startComposition);
+    search.removeEventListener('compositionend', finishComposition);
+    stopSyncDetails = null;
+  };
+  dialog.onclose = () => { if (!dialog.open && stopSyncDetails) stopSyncDetails(); };
+  load(true);
+  counts.refresh(true);
+}
+
 let scanCloudShares = new Set();
 let scanCloudRequest = 0;
 let scanCloudLoading = false;
 function scanCloudStatus(view, id, enabled) {
   if (!view) return '云端状态不可用';
   if (!enabled) return view.enabled ? '云端未开启' : '云端服务未开通';
-  const published = !!(view.active_snapshots && view.active_snapshots[id]);
+  const active = view.active_snapshots && view.active_snapshots[id];
+  const published = !!active;
   const previous = published ? ' · 已发布版本可用' : '';
   const service = view.service_state;
   if (service === '已停止') return '储存端服务已停止，请到「本机」启动服务' + previous;
@@ -841,15 +1034,26 @@ function scanCloudStatus(view, id, enabled) {
     }
     return '已开启云端 · 等待后台开始首次盘点';
   }
+  let phase;
   switch (p.state) {
-    case 'scanning': return '正在盘点本地目录 · 已检查 ' + p.count + ' 项' + previous;
-    case 'syncing': return '正在同步到云端 · ' + p.ready + ' / ' + p.count + ' 项' + previous;
-    case 'verifying': return '正在复核本地目录 · 已检查 ' + p.ready + ' 项' + previous;
-    case 'ready': return published ? '云端已同步 · ' + p.count + ' 项' : '等待网站确认目录已发布';
+    case 'scanning': phase = '盘点本地目录 · 已检查 ' + p.count + ' 项'; break;
+    case 'checking': phase = '检查本地变更 · 已检查 ' + p.count + ' 项'; break;
+    case 'reusing': phase = '核对并复用云端文件 · 清单 ' + p.ready + ' / ' + p.count + ' 项'; break;
+    case 'syncing': phase = '同步文件 · 清单 ' + p.ready + ' / ' + p.count + ' 项（含目录和复用文件）'; break;
+    case 'verifying': phase = '复核本地目录 · 已检查 ' + p.ready + ' 项'; break;
+    case 'publishing': phase = '发布云端目录 · 等待网站确认'; break;
+    case 'ready':
+      if (!published) return '等待网站确认目录已发布';
+      return p.snapshot === active ? '云端已同步 · ' + p.count + ' 项' : '已发布版本可用 · 等待本机核对版本';
     case 'failed': return '云端同步待重试 · ' + p.detail + previous;
     case 'status_unavailable': return '无法读取本地同步进度，请检查项目库的访问权限或服务日志' + previous;
     default: return '本地同步进度状态无法识别' + previous;
   }
+  const updated = Date.parse(p.updated);
+  const minutes = Math.floor((Date.now() - updated) / 60000);
+  const prefix = published ? '已发布版本可用 · ' : '';
+  if (updated > 0 && minutes >= 2) return prefix + '上次进度（' + minutes + ' 分钟前）· ' + phase;
+  return prefix + phase;
 }
 function showScanCloud(v) {
   scanCloudShares = new Set(v && v.retain_shares || []);
@@ -885,26 +1089,132 @@ async function toggleScanCloud(sh) {
   openDlg('关闭扫描共享云端', '', '<p>关闭后成员将无法从云端访问此共享，云端副本将被清理。本机原文件保留。</p>', run);
 }
 
+let mirrorRequest = 0;
+let mirrorLoading = false;
+let mirrorChanging = false;
+
 async function loadCloudRetain() {
-  if (typeof api().CloudRetainState !== 'function') return;
+  if (mirrorChanging || mirrorLoading || typeof api().CloudRetainState !== 'function') return;
+  mirrorLoading = true;
+  const request = ++mirrorRequest;
   try {
-    applyCloudRetain(await api().CloudRetainState());
-  } catch (e) { /* 网站连不上就先不显示这一列 */ }
+    const view = await api().CloudRetainState();
+    if (request === mirrorRequest) applyCloudRetain(view);
+  } catch (_) {
+    if (request === mirrorRequest) {
+      state.cloud.known = false;
+      paintMirrorState();
+    }
+  } finally { mirrorLoading = false; }
 }
 
 function applyCloudRetain(v) {
-  state.cloud.enabled = !!(v && v.enabled);
-  state.cloud.retain = new Set((v && v.projects) || []);
-  renderProjectTable();
+  const c = state.cloud;
+  const wasEnabled = c.enabled;
+  c.known = !!v;
+  c.enabled = !!(v && v.enabled);
+  c.retain = new Set(v && v.projects || []);
+  c.shares = new Set(v && v.retain_shares || []);
+  c.shareSupport = !!(v && Array.isArray(v.retain_shares));
+  c.individual = new Set(v && (v.individual_projects || v.projects) || []);
+  c.progress = v && v.progress || {};
+  c.service = v && v.service_state || '';
+  if (wasEnabled !== c.enabled) renderProjectTable();
+  paintMirrorState();
+}
+
+function mirrorProjectStatus(p) {
+  const c = state.cloud;
+  if (!c.known) return '云端状态不可用';
+  const inherited = c.shares.has(p.shareId);
+  if (!c.retain.has(p.id)) return inherited ? '随共享开启 · 等待网站登记项目' : '未开启';
+  const source = inherited ? (c.individual.has(p.id) ? '共享及项目均已开启' : '随共享开启') : '已单独开启';
+  if (c.service && c.service !== '运行中') return source + ' · 储存端服务' + c.service;
+  const v = c.progress[p.id];
+  if (!v) return source + ' · 等待首次核对';
+  const count = v.total > 0 ? v.done + ' / ' + v.total + ' 项' : v.done + ' 项';
+  const time = new Date(v.updated);
+  const last = time.getTime() > 0 ? time.toLocaleString() : '';
+  const stale = last && Date.now() - time.getTime() >= 120000;
+  const phase = v.state === 'checking' ? '核对本地目录' : '处理云端变更';
+  switch (v.state) {
+    case 'checking':
+    case 'syncing': return source + ' · ' + (stale ? '上次进度 ' + last + ' · ' : '') + phase + ' ' + count;
+    case 'ready': return source + ' · 已核对完成' + (last ? ' · ' + last : '');
+    case 'error': return source + ' · 待重试 · ' + (v.detail || '本轮同步未完成');
+    default: return source + ' · 本地进度不可用';
+  }
+}
+
+function paintMirrorState() {
+  const c = state.cloud;
+  $('projectMirrorScope').hidden = !c.enabled || !(state.shares || []).some(share => share.kind !== 'scan');
+  const counts = new Map();
+  const projects = new Map();
+  for (const p of state.projects || []) {
+    projects.set(p.id, p);
+    if (!c.retain.has(p.id) && !c.shares.has(p.shareId)) continue;
+    let group = counts.get(p.shareId);
+    if (!group) { group = {total:0, ready:0, checking:0, syncing:0, error:0}; counts.set(p.shareId,group); }
+    group.total++;
+    const phase = (c.progress[p.id] || {}).state;
+    if (['ready','checking','syncing','error'].includes(phase)) group[phase]++;
+  }
+  $('shareRows').querySelectorAll('tr[data-id]').forEach(row => {
+    const text = row.querySelector('[data-mirror-share-status]');
+    const button = row.querySelector('[data-act="sharemirror"]');
+    if (!text || !button) return;
+    const id = row.dataset.id;
+    const on = c.shares.has(id);
+    const group = counts.get(id);
+    const details = [];
+    if (group) {
+      if (c.service && c.service !== '运行中') details.push('储存端服务' + c.service);
+      else {
+        if (group.checking) details.push('核对中 ' + group.checking);
+        if (group.syncing) details.push('同步中 ' + group.syncing);
+        if (group.error) details.push('待重试 ' + group.error);
+        details.push('已核对 ' + group.ready + ' / ' + group.total + ' 个项目');
+      }
+    }
+    button.disabled = mirrorChanging || !c.known || !c.enabled || !c.shareSupport;
+    button.textContent = on ? '关闭共享云端保留' : '开启共享云端保留';
+    if (!c.known) text.textContent = '云端状态不可用';
+    else if (!c.enabled) text.textContent = '云端服务未开通';
+    else if (on) text.textContent = ['共享云端保留已开启（含新增项目）', ...details].join(' · ');
+    else text.textContent = [c.shareSupport ? '共享云端保留未开启' : '网站尚未支持共享级保留', ...(group ? [group.total + ' 个项目已单独开启', ...details] : [])].join(' · ');
+  });
+  $('projRows').querySelectorAll('[data-project-mirror]').forEach(el => {
+    const p = projects.get(el.dataset.projectMirror);
+    if (p) el.textContent = mirrorProjectStatus(p);
+  });
+}
+
+async function changeMirrorSetting(fn, ...args) {
+  if (mirrorChanging) return false;
+  ++mirrorRequest;
+  mirrorChanging = true;
+  try {
+    applyCloudRetain(await call(fn, ...args));
+    return true;
+  } finally {
+    mirrorChanging = false;
+    paintMirrorState();
+    loadCloudRetain();
+  }
+}
+
+function toggleShareMirror(sh) {
+  const on = !state.cloud.shares.has(sh.id);
+  const run = () => changeMirrorSetting(api().SetShareMirrorRetain, sh.id, on);
+  if (on) return run();
+  openDlg('关闭共享云端保留', '', `<p>关闭「${esc(sh.name)}」后，仅随共享开启的项目会清理云端副本。单独开启保留的项目继续同步。</p>`, run);
 }
 
 async function setCloudRetain(p, on) {
-  const run = async () => {
-    applyCloudRetain(await call(api().SetCloudRetain, p.id, on));
-    toast(on ? '已开启云端保留，几分钟内会把本地文件推一份到云端' : '已关闭云端保留，云端副本随后删除');
-  };
+  const run = () => changeMirrorSetting(api().SetCloudRetain, p.id, on);
   if (on) return run();
-  openDlg('关闭云端保留', '', `<p>关闭后会删掉「${esc(p.name)}」在云端的副本，储存端离线时用户端就下载不到这个项目了。本地文件不受影响。</p>`, run);
+  openDlg('关闭云端保留', '', `<p>关闭后会清理「${esc(p.name)}」的云端副本，储存端离线时用户将无法从云端下载。</p>`, run);
 }
 
 function closeProjMenu() {
@@ -923,8 +1233,12 @@ function openProjMenu(ev, p) {
   closeProjMenu();
   const items = [['open', '打开文件夹'], ['rename', '改名']];
   if (typeof api().ProjectTasksJSON === 'function') items.push(['tasks', '进度']);
-  if (state.cloud.enabled) {
-    items.push(state.cloud.retain.has(p.id) ? ['cloudOff', '关闭云端保留'] : ['cloudOn', '开启云端保留']);
+  if (state.cloud.enabled && state.cloud.known && !mirrorChanging) {
+    if (!state.cloud.shares.has(p.shareId)) {
+      items.push(state.cloud.retain.has(p.id) ? ['cloudOff', '关闭云端保留'] : ['cloudOn', '开启云端保留']);
+    } else if (!state.cloud.individual.has(p.id)) {
+      items.push(['cloudOn', '同时单独保留此项目']);
+    }
   }
   const m = document.createElement('div');
   m.id = 'projMenu';
@@ -995,12 +1309,12 @@ function renderProjectTable() {
       : '<span class="type-none">未分类</span>';
     return `
     <tr data-id="${esc(p.id)}">
-      <td><b>${esc(p.name)}</b></td>
+      <td><b>${esc(p.name)}</b><br><button type="button" class="sync-detail-link" data-act="syncdetails" data-id="${esc(p.id)}">同步明细</button></td>
       <td>${typ}</td>
       <td>${esc(creatorShort(p.createdBy))}</td>
       <td class="mono">${esc(dateShort(p.createdAt))}</td>
       <td>${taskCell(p)}</td>
-      ${state.cloud.enabled ? `<td>${state.cloud.retain.has(p.id) ? '<span class="cloud-on">已开启</span>' : '<span class="type-none">未开启</span>'}</td>` : ''}
+      ${state.cloud.enabled ? `<td class="hint" data-project-mirror="${esc(p.id)}">${esc(mirrorProjectStatus(p))}</td>` : ''}
       <td class="act-cell">
         <div class="acts">
           ${typeof api().ProjectTasksJSON === 'function' ? `<button class="btn sm" data-act="tasks" data-id="${esc(p.id)}">进度</button>` : ''}
@@ -1024,6 +1338,11 @@ function renderProjectTable() {
       if (b.dataset.act === 'rename') {
         const p = state.projects.find((x) => x.id === b.dataset.id);
         return renameProject(p);
+      }
+      if (b.dataset.act === 'syncdetails') {
+        const p = state.projects.find(x => x.id === b.dataset.id);
+        if (p) openSyncDetails('project', p);
+        return;
       }
       if (b.dataset.act === 'tasks') {
         const p = state.projects.find((x) => x.id === b.dataset.id);
@@ -2921,7 +3240,7 @@ document.addEventListener('click', (e) => {
   if (setupIncomplete()) show('wizard');
   else show('overview');
   setInterval(loadOverview, 8000);
-  setInterval(() => { if ($('page-shares').classList.contains('on')) refreshScanCloud(); }, 15000);
+  setInterval(() => { if ($('page-shares').classList.contains('on')) { refreshScanCloud(); loadCloudRetain(); } }, 15000);
   setInterval(loadAccount, 60000);
   // 开机后静默看一眼，之后每分钟再查；有新版就在侧栏留个提示，不打断操作
   api().CheckUpdate && checkUpdate(true).catch(() => {});

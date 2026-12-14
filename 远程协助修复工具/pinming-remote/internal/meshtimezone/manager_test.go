@@ -31,6 +31,21 @@ func setup(t *testing.T) (Manager, *fakeSystem) {
 	f := &fakeSystem{state: State{ID: "China Standard Time", DSTDisabled: true}, store: store}
 	return Manager{System: f, Store: store}, f
 }
+
+func TestDisplayLanguageJournalRestoresDefaultSelection(t *testing.T) {
+	m, system := setup(t)
+	system.state = State{ID: "default"}
+	english, korean := State{ID: "en-US"}, State{ID: "ko-KR"}
+	m.Allow = func(s State) bool { return s == english || s == korean }
+	for _, state := range []State{english, korean} {
+		if err := m.Ensure(state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Restore(); err != nil || system.state.ID != "default" {
+		t.Fatalf("language was not restored: %+v %v", system.state, err)
+	}
+}
 func TestFollowSeoulSingaporeTokyoPreservesOriginalAcrossRestart(t *testing.T) {
 	m, f := setup(t)
 	original := f.state

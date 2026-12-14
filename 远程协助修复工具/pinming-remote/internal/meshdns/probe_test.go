@@ -2,21 +2,56 @@ package meshdns
 
 import (
 	"encoding/binary"
-	"golang.org/x/net/dns/dnsmessage"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
-func resolver(t *testing.T, rcode dnsmessage.RCode, withTCP bool) string {
+func resolverSockets(t *testing.T, withTCP bool) (net.PacketConn, net.Listener) {
 	t.Helper()
-	udp, e := net.ListenPacket("udp4", "127.0.0.1:0")
-	if e != nil {
-		t.Fatal(e)
+	if !withTCP {
+		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return udp, nil
 	}
+	// TCP and UDP have separate port allocations and exclusions. Reserve a
+	// usable TCP endpoint first and keep it open while acquiring the matching
+	// UDP endpoint. A UDP collision only retries fixture setup, never Probe.
+	const attempts = 16
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("reserve DNS fixture TCP endpoint: %v", err)
+		}
+		udp, err := net.ListenPacket("udp4", tcp.Addr().String())
+		if err == nil {
+			return udp, tcp
+		}
+		lastErr = err
+		tcp.Close()
+	}
+	t.Fatalf("reserve DNS fixture TCP/UDP pair after %d attempts: %v", attempts, lastErr)
+	return nil, nil
+}
+
+func resolver(t *testing.T, rcode dnsmessage.RCode, withTCP bool, beforeReply func()) string {
+	t.Helper()
+	udp, tcp := resolverSockets(t, withTCP)
 	t.Cleanup(func() { udp.Close() })
+	if tcp != nil {
+		t.Cleanup(func() { tcp.Close() })
+	}
 	answer := func(query []byte) []byte {
+		if beforeReply != nil {
+			beforeReply()
+		}
 		var m dnsmessage.Message
 		m.Unpack(query)
 		m.Response = true
@@ -34,12 +69,7 @@ func resolver(t *testing.T, rcode dnsmessage.RCode, withTCP bool) string {
 			udp.WriteTo(answer(buf[:n]), addr)
 		}
 	}()
-	if withTCP {
-		tcp, e := net.Listen("tcp4", udp.LocalAddr().String())
-		if e != nil {
-			t.Fatal(e)
-		}
-		t.Cleanup(func() { tcp.Close() })
+	if tcp != nil {
 		go func() {
 			for {
 				conn, e := tcp.Accept()
@@ -66,19 +96,32 @@ func resolver(t *testing.T, rcode dnsmessage.RCode, withTCP bool) string {
 	return udp.LocalAddr().String()
 }
 func TestProbeRequiresUDPAndTCPUpstreamReplies(t *testing.T) {
-	if e := Probe(resolver(t, dnsmessage.RCodeNameError, true), time.Second); e != nil {
+	// Hold both replies until both requests arrive. A serial probe cannot pass.
+	var arrived atomic.Int32
+	ready, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	addr := resolver(t, dnsmessage.RCodeNameError, true, func() {
+		if arrived.Add(1) == 2 {
+			close(ready)
+		}
+		select {
+		case <-ready:
+		case <-done:
+		}
+	})
+	if e := Probe(addr, time.Second); e != nil {
 		t.Fatal(e)
 	}
 }
 func TestProbeRejectsUDPOnlyAndFailedUpstream(t *testing.T) {
-	for _, a := range []string{resolver(t, dnsmessage.RCodeNameError, false), resolver(t, dnsmessage.RCodeServerFailure, true), resolver(t, dnsmessage.RCodeSuccess, true)} {
+	for _, a := range []string{resolver(t, dnsmessage.RCodeNameError, false, nil), resolver(t, dnsmessage.RCodeServerFailure, true, nil), resolver(t, dnsmessage.RCodeSuccess, true, nil)} {
 		if e := Probe(a, 200*time.Millisecond); e == nil {
 			t.Fatal("accepted failed DNS", a)
 		}
 	}
 }
 func TestDetectsLocalDNSPortCollision(t *testing.T) {
-	a := resolver(t, dnsmessage.RCodeNameError, true)
+	a := resolver(t, dnsmessage.RCodeNameError, true, nil)
 	if e := CheckAvailable(a); e == nil {
 		t.Fatal("ignored existing local resolver")
 	}

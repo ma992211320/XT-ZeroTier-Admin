@@ -54,6 +54,41 @@ func TestMeshBetaUpdaterKeepsChannelAndAuthentication(t *testing.T) {
 	}
 }
 
+func TestCheckXTBoxRequiresMatchingChannel(t *testing.T) {
+	for _, tc := range []struct {
+		requested string
+		returned  string
+	}{
+		{"stable", "stable"},
+		{"beta", "beta"},
+		{"stable", "beta"},
+		{"beta", "stable"},
+		{"stable", ""},
+	} {
+		t.Run(tc.requested+"/"+tc.returned, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/assist/latest" || r.URL.Query().Get("app") != "xtbox" || r.URL.Query().Get("channel") != tc.requested {
+					t.Errorf("unexpected update URL: %s", r.URL)
+				}
+				json.NewEncoder(w).Encode(apiResp{
+					Success: true,
+					Channel: tc.returned,
+					Setup:   &Info{Version: "2.2.4", URL: "https://example.invalid/box.exe", SHA256: "fixture"},
+				})
+			}))
+			defer server.Close()
+			info, err := CheckXTBox(server.URL, tc.requested, "2.2.3", time.Second)
+			if tc.requested == tc.returned {
+				if err != nil || info == nil || info.Version != "2.2.4" {
+					t.Fatalf("expected update, got %v, %v", info, err)
+				}
+			} else if err == nil || info != nil {
+				t.Fatalf("expected channel mismatch, got %v, %v", info, err)
+			}
+		})
+	}
+}
+
 // newManifestServer 起一个模拟面板：/api/assist/latest 返回 portable 清单，
 // /downloads/tool.exe 返回 payload。
 func newManifestServer(t *testing.T, version string, payload []byte, wrongHash bool) *httptest.Server {

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XT 监控助手</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="ui.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div><b>XT 监控助手</b><small>本机预览与录像</small></div>
+    <button id="shutdown" class="secondary">退出助手</button>
+  </header>
+  <main>
+    <aside>
+      <section>
+        <h2>摄像机</h2>
+        <div id="cameras" class="list"></div>
+      </section>
+      <section>
+        <h2>发现设备</h2>
+        <button id="local">搜索本机网络</button>
+        <details>
+          <summary>通过 ZeroTier 现场路由器搜索</summary>
+          <form id="login">
+            <label>XT 邮箱 <input id="email" type="email" autocomplete="username" required></label>
+            <label>XT 密码 <input id="account-password" type="password" autocomplete="current-password" required></label>
+            <button>登录并加载路由器</button>
+          </form>
+          <div class="row">
+            <select id="routers" aria-label="现场路由器"></select>
+            <button id="refresh-routers" class="secondary">刷新</button>
+            <button id="remote">代搜</button>
+          </div>
+        </details>
+        <p id="scan-note" class="hint"></p>
+        <div id="found" class="list"></div>
+        <form id="add" hidden>
+          <h3 id="add-title"></h3>
+          <label>ONVIF 用户名 <input id="camera-user" required autocomplete="off"></label>
+          <label>ONVIF 密码 <input id="camera-password" type="password" required autocomplete="off"></label>
+          <label class="check"><input id="substream" type="checkbox" checked> 优先使用子码流</label>
+          <button>验证并添加</button>
+        </form>
+      </section>
+    </aside>
+    <article>
+      <section id="empty">
+        <h2>添加第一台摄像机</h2>
+        <p>搜索当前局域网，或选择在线的现场路由器代搜。点击搜索结果，再输入该摄像机的 ONVIF 账号。</p>
+      </section>
+      <div id="device" hidden>
+        <section>
+          <div class="row split">
+            <h2 id="camera-title"></h2>
+            <span id="status" class="badge"></span>
+          </div>
+          <div class="row">
+            <button id="live">实时观看</button>
+            <button id="playback" class="secondary">录像回放</button>
+            <button id="stop-video" class="secondary">关闭画面</button>
+          </div>
+          <img id="image" alt="摄像机实时画面" hidden>
+          <div id="recordings" hidden>
+            <div class="row">
+              <label>录像日期 <input id="date" type="date"></label>
+              <button id="reload" class="secondary">刷新录像</button>
+            </div>
+            <video id="video" controls playsinline preload="metadata" hidden></video>
+            <div id="track" aria-hidden="true"></div>
+            <input id="position" type="range" min="0" max="86399" value="0" aria-label="录像时间轴">
+            <div class="row split"><span>00:00</span><output id="play-time"></output><span>24:00</span></div>
+            <div class="row">
+              <button id="back" class="secondary">后退 30 秒</button>
+              <button id="forward" class="secondary">快进 30 秒</button>
+              <button id="play">播放</button>
+              <button id="pause" class="secondary">暂停</button>
+              <label>播放速度
+                <select id="rate">
+                  <option value="-4">4× 倒放</option><option value="-2">2× 倒放</option>
+                  <option value="1" selected>1×</option><option value="2">2×</option>
+                  <option value="4">4×</option><option value="8">8×</option>
+                </select>
+              </label>
+            </div>
+            <p id="play-note" class="hint"></p>
+            <details>
+              <summary>导出录像片段</summary>
+              <form id="export">
+                <div class="row">
+                  <label>开始 <input id="clip-start" type="time" step="1" required></label>
+                  <label>结束 <input id="clip-end" type="time" step="1" required></label>
+                </div>
+                <label>导出目录 <input id="clip-folder" placeholder="D:\\XT导出" required></label>
+                <div class="row">
+                  <button type="button" id="pick-clip" class="secondary">选择目录</button>
+                  <button>导出 MP4</button>
+                </div>
+                <p id="export-note" class="hint"></p>
+              </form>
+            </details>
+          </div>
+        </section>
+        <section>
+          <h2>录像设置</h2>
+          <form id="settings">
+            <label>录像存储目录 <input id="disk" placeholder="D:\\监控录像"></label>
+            <div class="row">
+              <button type="button" id="pick-disk" class="secondary">选择硬盘 / 目录</button>
+              <label class="check"><input id="manual" type="checkbox"> 持续录像</label>
+            </div>
+            <fieldset>
+              <legend>定时录像</legend>
+              <div id="weekdays" class="row"></div>
+              <div class="row">
+                <label>开始 <input id="start" type="time" value="00:00" required></label>
+                <label>结束 <input id="end" type="time" value="00:00" required></label>
+              </div>
+              <p class="hint">按勾选日开始录像，可跨午夜。起止相同表示全天，未勾选表示停用。</p>
+            </fieldset>
+            <button>保存设置</button>
+          </form>
+        </section>
+      </div>
+      <p id="notice" role="status"></p>
+    </article>
+  </main>
+</body>
+</html>

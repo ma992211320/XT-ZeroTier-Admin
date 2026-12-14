@@ -56,6 +56,8 @@ type Server struct {
 	onNetworkChanged func()
 	cloudArchive     func(projectID string) error
 	scanChangeCheck  func(string) error
+	onForeground     func() func()
+	onTransfer       func() func()
 
 	identityKey func() (installID, publicKey string, err error)
 
@@ -103,6 +105,8 @@ func (l *ipLimiter) allow(ip string) bool {
 
 // Config 建服务需要的参数。
 type Config struct {
+	OnForeground    func() func()
+	OnTransfer      func() func()
 	ScanChangeCheck func(string) error
 	Store           *store.Store
 	Version         string
@@ -130,6 +134,8 @@ func New(c Config) *Server {
 		adminToken:      c.AdminToken,
 		startedAt:       time.Now(),
 		identityKey:     key,
+		onForeground:    c.OnForeground,
+		onTransfer:      c.OnTransfer,
 		proveLimit:      ipLimiter{max: 60},
 	}
 }

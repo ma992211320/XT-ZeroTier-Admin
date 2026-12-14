@@ -23,11 +23,12 @@ import (
 
 // App 是储存端设置界面的后端。方法全部绑定给前端 JS 调用。
 type App struct {
-	scanCloudMu sync.Mutex
-	ctx         context.Context
-	bs          *Bootstrap
-	cli         *adminClient
-	win         *wintray.Session
+	scanCloudMu  sync.Mutex
+	detailScopes detailScopeCache
+	ctx          context.Context
+	bs           *Bootstrap
+	cli          *adminClient
+	win          *wintray.Session
 }
 
 // NewApp 建界面后端。
@@ -757,32 +758,36 @@ func (a *App) OpenProject(projectID string) error {
 
 // OpenUnderRoot 打开项目库下的相对目录（共享或项目）。
 func (a *App) OpenUnderRoot(rel string) error {
-	if a.bs.Root == "" {
-		return fmt.Errorf("还没设置项目库目录")
-	}
-	root, err := filepath.Abs(a.bs.Root)
+	path, err := libraryDirectory(a.bs.Root, rel)
 	if err != nil {
 		return err
 	}
-	rel = filepath.Clean(strings.ReplaceAll(rel, "/", string(os.PathSeparator)))
-	if rel == "." || strings.HasPrefix(rel, "..") {
-		return fmt.Errorf("路径不在项目库内")
+	return winsys.OpenInExplorer(path)
+}
+
+func libraryDirectory(root, rel string) (string, error) {
+	if root == "" {
+		return "", fmt.Errorf("还没设置项目库目录")
+	}
+	rel = filepath.Clean(filepath.FromSlash(rel))
+	if rel == "." || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("路径不在项目库内")
 	}
 	path, err := filepath.Abs(filepath.Join(root, rel))
 	if err != nil {
-		return err
+		return "", err
 	}
-	prefix := strings.ToLower(root) + string(os.PathSeparator)
-	if !strings.HasPrefix(strings.ToLower(path), prefix) {
-		return fmt.Errorf("路径不在项目库内")
-	}
-	if _, err := os.Stat(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("目录不存在: %s", path)
+			return "", fmt.Errorf("目录不存在: %s", path)
 		}
-		return fmt.Errorf("无法访问目录 %s: %w", path, err)
+		return "", fmt.Errorf("无法访问目录 %s: %w", path, err)
 	}
-	return winsys.OpenInExplorer(path)
+	if !info.IsDir() {
+		return "", fmt.Errorf("目标不是目录: %s", path)
+	}
+	return path, nil
 }
 
 // AdminToken 显示管理员令牌（排障用，界面上默认隐藏）。

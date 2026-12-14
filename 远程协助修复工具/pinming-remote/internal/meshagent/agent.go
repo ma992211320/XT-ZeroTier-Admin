@@ -2,6 +2,7 @@ package meshagent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -15,20 +16,28 @@ const (
 	// MaxFails 出口连续这么多次 ping 不通就恢复直连。
 	MaxFails = 3
 	// ReportInterval 状态没变也隔这么久回报一次。
-	ReportInterval = 10 * time.Minute
+	ReportInterval  = 10 * time.Minute
+	ModeExitPending = "exit-pending"
 )
+
+// ErrExitPending means the platform is keeping a protected core alive while
+// waiting for the selected exit to start forwarding traffic.
+var ErrExitPending = errors.New("正在验证出口转发与加密 DNS，DNS 防护保持开启")
 
 // Status 后台写给界面 / 命令行看的本机出口状态（JSON 字段与 Windows 版 status.json 一致）。
 type Status struct {
-	Active    bool   `json:"active"`
-	Protected bool   `json:"protected,omitempty"`
-	Mode      string `json:"mode"` // global / smart / list
-	NetworkID string `json:"networkId"`
-	Label     string `json:"label"`
-	Gateway   string `json:"gateway"`
-	Since     string `json:"since"`
-	Error     string `json:"error"`
-	UpdatedAt string `json:"updatedAt"`
+	Active             bool   `json:"active"`
+	Direct             bool   `json:"direct,omitempty"`
+	Protected          bool   `json:"protected,omitempty"`
+	Mode               string `json:"mode"` // global / smart / list
+	NetworkID          string `json:"networkId"`
+	Label              string `json:"label"`
+	Gateway            string `json:"gateway"`
+	RegionalDNSAddress string `json:"regionalDNSAddress,omitempty"`
+	RegionalDNSPort    uint16 `json:"regionalDNSPort,omitempty"`
+	Since              string `json:"since"`
+	Error              string `json:"error"`
+	UpdatedAt          string `json:"updatedAt"`
 }
 
 // GlobalState 全局模式下已加好的出口路由。
@@ -84,18 +93,22 @@ type Agent struct {
 	Now     func() time.Time
 	Latency *LatencyReporter
 
-	fallbackCache   RouteCache
-	lastWarmAttempt time.Time
-	cached          []Route // 连不上网站时沿用上次的配置
-	fails           int
-	lastReport      string
-	reportedAt      time.Time
-	ztNode          string // 上次查到的本机节点和已加入网络
-	ztNets          []string
-	ztMiss          int
-	coreSince       string
-	coreGW          string
-	last            *Status // 上一轮写出的状态，下一轮拉配置时带给网站后台
+	fallbackCache    RouteCache
+	lastWarmAttempt  time.Time
+	cached           []Route // 连不上网站时沿用上次的配置
+	fails            int
+	lastReport       string
+	reportedAt       time.Time
+	ztNode           string // 上次查到的本机节点和已加入网络
+	ztNets           []string
+	ztMiss           int
+	coreSince        string
+	coreGW           string
+	last             *Status // 上一轮写出的状态，下一轮拉配置时带给网站后台
+	pendingLine      Route
+	pendingSince     time.Time
+	forwardingBackup string
+	primaryLine      Route
 }
 
 func (a *Agent) now() time.Time {
@@ -112,7 +125,24 @@ func (a *Agent) Active() bool { return a.P.GlobalActive() || a.P.CoreRunning() }
 
 // Once 做一轮检查。
 func (a *Agent) Once() {
+	a.once(nil)
+}
+
+// PollOnly keeps diagnostics and remote management online while the platform
+// has paused route changes for protection recovery or another network owner.
+func (a *Agent) PollOnly(status Status) {
+	a.once(&status)
+}
+
+func (a *Agent) once(observed *Status) {
 	token := a.P.Token()
+	if previous := a.fallbackCache.TokenHash; previous != "" && previous != routeTokenHash(token) {
+		a.cached = nil
+		a.fallbackCache = RouteCache{}
+		if a.Latency != nil {
+			a.Latency.Configure("", "", nil, nil, 0)
+		}
+	}
 	node := ""
 	var nets []string
 	if token != "" {
@@ -128,6 +158,7 @@ func (a *Agent) Once() {
 	}
 	var commands []Command
 	var fetchErr error
+	confirmedDirect := false
 	if token == "" || node == "" {
 		a.cached = nil
 		a.fallbackCache = RouteCache{}
@@ -137,8 +168,15 @@ func (a *Agent) Once() {
 		if a.Latency != nil {
 			a.Latency.Configure("", "", nil, nil, 0)
 		}
-	} else if cfg, err := a.API.FetchConfig(token, node, nets, a.deviceInfo()); err == nil {
+	} else if cfg, err := a.API.FetchConfig(token, node, nets, a.deviceInfo(observed)); err == nil {
 		a.cached = cfg.Routes
+		confirmedDirect = len(nets) > 0 && len(cfg.Routes) == 0
+		for _, network := range cfg.Networks {
+			if network.ChosenExitID > 0 {
+				confirmedDirect = false
+				break
+			}
+		}
 		a.rememberRoutes(token, node, nets, cfg.Routes)
 		commands = cfg.Commands
 		if a.Latency != nil {
@@ -167,7 +205,10 @@ func (a *Agent) Once() {
 	}
 	// 后台的远程指令放在这一轮切换完之后执行：「立即检查」回报的就是刚生效的状态
 	if len(commands) > 0 {
-		defer a.runCommands(token, node, commands)
+		defer a.runCommands(token, node, commands, observed)
+	}
+	if observed != nil {
+		return
 	}
 
 	// 一台设备同一时间只走一个出口：第一条是主线路，同一台出口在别的网络里的地址是备用线路
@@ -192,6 +233,9 @@ func (a *Agent) Once() {
 
 	if target == nil {
 		a.fails = 0
+		a.primaryLine = Route{}
+		a.forwardingBackup = ""
+		a.pendingSince = time.Time{}
 		if a.Active() {
 			a.P.Log("不再走出口（没选出口、已退出登录或本机不在该网络），恢复直连")
 		}
@@ -205,10 +249,18 @@ func (a *Agent) Once() {
 		if fetchErr != nil {
 			message = "无法取得出口配置：" + fetchErr.Error() + "；尚未启用 XT 出口。" + message
 		}
-		a.setGlobal(nil, message)
+		a.setGlobalState(nil, message, confirmedDirect)
 		return
 	}
-	if t, ok := a.pickLine(lines); ok {
+	if !sameLine(a.primaryLine, *target) {
+		a.primaryLine = *target
+		a.forwardingBackup = ""
+		a.pendingSince = time.Time{}
+	}
+	if t, ok := a.pickLine(lines, a.forwardingBackup); ok {
+		if t.Gateway != a.forwardingBackup {
+			a.forwardingBackup = ""
+		}
 		target = t
 		a.fails = 0
 	} else {
@@ -242,10 +294,23 @@ func (a *Agent) Once() {
 		return
 	}
 	if rules := a.rulesFor(*target); rules.Mode != meshrule.ModeGlobal {
-		if err := a.applyCore(*target, rules); err != nil {
-			a.report(token, node, target.NetworkID, target.ExitID, false, err.Error())
+		err := a.applyCore(*target, rules)
+		if err != nil && a.tryBackup(*target, err) && len(lines) > 1 {
+			if backup, ok := a.pickLine(lines[1:], ""); ok {
+				a.P.Log(fmt.Sprintf("出口「%s」主线路转发或 DNS 未就绪，验证备用线路 %s", target.Label, backup.Gateway))
+				a.forwardingBackup = backup.Gateway
+				a.pendingSince = time.Time{}
+				target = backup
+				err = a.applyCore(*target, a.rulesFor(*target))
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, ErrExitPending) {
+				a.report(token, node, target.NetworkID, target.ExitID, false, err.Error())
+			}
 			return
 		}
+		a.pendingSince = time.Time{}
 		a.report(token, node, target.NetworkID, target.ExitID, true, "")
 		return
 	}
@@ -257,10 +322,35 @@ func (a *Agent) Once() {
 	a.report(token, node, target.NetworkID, target.ExitID, true, "")
 }
 
-// pickLine 按顺序 ping 主线路和备用线路，用第一条通的；都不通返回 false。
-func (a *Agent) pickLine(lines []Route) (*Route, bool) {
+func sameLine(a, b Route) bool {
+	return a.NetworkID == b.NetworkID && a.ExitID == b.ExitID && a.Gateway == b.Gateway
+}
+
+// A brief grace period lets the server apply new forwarding permissions.
+// Once on a validated backup, keep it until it fails or the user changes exit.
+func (a *Agent) tryBackup(target Route, err error) bool {
+	if !sameLine(a.pendingLine, target) || a.pendingSince.IsZero() {
+		a.pendingLine, a.pendingSince = target, a.now()
+	}
+	if errors.Is(err, ErrExitPending) && a.now().Sub(a.pendingSince) < 6*time.Second {
+		return false
+	}
+	if !sameLine(a.primaryLine, target) {
+		a.forwardingBackup = ""
+		return false
+	}
+	return true
+}
+
+// pickLine gives the primary priority unless its forwarding probe already failed.
+func (a *Agent) pickLine(lines []Route, preferred string) (*Route, bool) {
 	for i := range lines {
-		if !a.P.Ping(lines[i].Gateway) {
+		if preferred != "" && lines[i].Gateway == preferred && a.P.Ping(preferred) {
+			return &lines[i], true
+		}
+	}
+	for i := range lines {
+		if lines[i].Gateway == preferred || !a.P.Ping(lines[i].Gateway) {
 			continue
 		}
 		cur := ""
@@ -280,10 +370,13 @@ func (a *Agent) pickLine(lines []Route) (*Route, bool) {
 }
 
 // deviceInfo 随拉配置带给网站后台的设备信息。
-func (a *Agent) deviceInfo() url.Values {
+func (a *Agent) deviceInfo(observed *Status) url.Values {
 	v := url.Values{"cmd": {"1"}, "host": {a.P.Host()}}
-	if a.last != nil {
-		if b, err := json.Marshal(a.last); err == nil {
+	if observed == nil {
+		observed = a.last
+	}
+	if observed != nil {
+		if b, err := json.Marshal(observed); err == nil {
 			v.Set("status", string(b))
 		}
 	}
@@ -291,12 +384,18 @@ func (a *Agent) deviceInfo() url.Values {
 }
 
 // runCommands 执行后台发来的指令并逐条回报。
-func (a *Agent) runCommands(token, node string, cmds []Command) {
+func (a *Agent) runCommands(token, node string, cmds []Command, observed *Status) {
 	for _, c := range cmds {
 		var out string
 		var err error
 		if c.Type == "apply" {
 			out = a.describe()
+			if observed != nil {
+				out = "本轮未切换 XT 出口"
+				if observed.Error != "" {
+					out += "：" + observed.Error
+				}
+			}
 		} else {
 			out, err = a.P.RunCommand(c.Type)
 		}
@@ -314,6 +413,9 @@ func (a *Agent) describe() string {
 	st := a.last
 	if st == nil {
 		return "已重新检查"
+	}
+	if st.Mode == ModeExitPending {
+		return st.Error
 	}
 	mode := map[string]string{"global-dns": "全局（DNS 保护）", "global": "全局", "smart": "智能分流", "list": "指定网站"}[st.Mode]
 	s := "已重新检查：直连（没走出口）"
@@ -354,9 +456,13 @@ func (a *Agent) rulesFor(r Route) meshrule.Settings {
 
 // setGlobal 调整全局路由（nil 表示直连）并写状态。
 func (a *Agent) setGlobal(r *Route, errMsg string) error {
+	return a.setGlobalState(r, errMsg, false)
+}
+
+func (a *Agent) setGlobalState(r *Route, errMsg string, direct bool) error {
 	now := a.stamp()
 	gs, err := a.P.SetGlobal(r, now)
-	st := Status{Error: errMsg, UpdatedAt: now}
+	st := Status{Error: errMsg, UpdatedAt: now, Direct: direct && err == nil && gs == nil && !a.P.CoreRunning()}
 	if err != nil {
 		st.Error = err.Error()
 	}
@@ -374,6 +480,12 @@ func (a *Agent) applyCore(r Route, rules meshrule.Settings) error {
 	}
 	now := a.stamp()
 	if err := a.P.StartCore(r, rules); err != nil {
+		if errors.Is(err, ErrExitPending) {
+			a.coreGW, a.coreSince = "", ""
+			a.writeStatus(Status{Mode: ModeExitPending, NetworkID: r.NetworkID, Label: r.Label, Gateway: r.Gateway,
+				Error: ErrExitPending.Error(), UpdatedAt: now})
+			return err
+		}
 		a.P.Log("分流没能启动：" + err.Error())
 		a.stopCore()
 		a.writeStatus(Status{Error: err.Error(), UpdatedAt: now})

@@ -41,6 +41,7 @@
 
   <div id="steps" hidden>
     <div id="applyProgress" class="notice" role="status" hidden></div>
+    <div id="localeReloginNotice" class="notice" role="status" hidden></div>
     <section class="card" data-page="exit">
       <div class="head"><h2>本机出口</h2><span class="pill" id="exitPill">检测中</span><button class="sm" id="applyBtn" title="马上唤醒后台，重新检查当前配置">重新应用</button></div>
       <div class="pick" id="exitPick" hidden>
@@ -57,12 +58,24 @@
         <button class="overview-link" data-open-page="protection" data-protection-view="timezone"><span>时区跟随</span><b id="overviewTimeZone">读取中</b><i>›</i></button>
       </div>
       <div class="usage" id="speedBox" hidden>
-        <div class="usage-title">实时速度 <span class="muted">每秒更新</span></div>
-        <div class="usage-grid">
-          <div><span>上传</span><b id="speedUp">—</b></div>
-          <div><span>下载</span><b id="speedDown">—</b></div>
-          <div><span>合计</span><b id="speedTotal">—</b></div>
-        </div>
+        <button class="traffic-entry" id="trafficToggle" type="button" aria-expanded="false" aria-controls="programTrafficPanel">
+          <span class="traffic-entry-title"><span>实时速度 <span class="muted">每秒更新</span></span><span class="traffic-entry-link">查看程序流量 <span id="trafficArrow" aria-hidden="true">⌄</span></span></span>
+          <span class="usage-grid">
+            <span class="usage-metric"><span>上传</span><b id="speedUp">—</b></span>
+            <span class="usage-metric"><span>下载</span><b id="speedDown">—</b></span>
+            <span class="usage-metric"><span>合计</span><b id="speedTotal">—</b></span>
+          </span>
+        </button>
+        <section class="traffic-panel" id="programTrafficPanel" aria-label="程序流量" hidden>
+          <div class="traffic-toolbar"><h3>程序流量</h3><input id="trafficSearch" type="search" placeholder="搜索程序、域名或 IP" aria-label="搜索程序、域名或 IP"><select id="trafficSort" aria-label="程序流量排序"><option value="down">按下载速度</option><option value="up">按上传速度</option><option value="download">按累计下载</option><option value="upload">按累计上传</option></select></div>
+          <p class="muted" id="trafficSummary" role="status">正在读取程序流量…</p>
+          <div class="traffic-scroll" id="trafficTable" hidden>
+            <div class="traffic-columns" aria-hidden="true"><span>程序 / 活动连接</span><span>上传速度</span><span>下载速度</span><span>累计上传</span><span>累计下载</span></div>
+            <div id="trafficPrograms"></div>
+          </div>
+          <p class="muted traffic-empty" id="trafficEmpty" hidden></p>
+          <p class="footnote">累计为已采集连接的流量，包含直连和出口连接，短连接可能遗漏。助手或连接服务重启后重新记录。点开程序可查看访问地址、连接流量和程序位置。</p>
+        </section>
       </div>
       <div class="quota" id="quotaBox" hidden>
         <span id="quotaText"></span>
@@ -105,7 +118,7 @@
         <p class="page-intro">境外及未识别域名经所选 XT 出口加密解析；智能分流、指定网站下直连的国内域名用国内加密 DNS，保持国内节点。出口离线时保持 DNS 阻断，其他软件也可能无法解析新域名。</p>
         <div class="row"><label><input type="checkbox" id="independentDNSProtection"> DNS 经所选出口加密解析</label><button class="sm" id="saveIndependentDNS">保存 DNS 防护</button></div>
 
-        <p class="footnote">会接管浏览器安全 DNS / WebRTC；Firefox 通话可能受影响，保存后请重启浏览器。</p>
+        <p class="footnote">请重启浏览器以应用安全 DNS 和 WebRTC 策略。检测到的 Chrome、Edge 和 Firefox 会阻断外网 UDP，视频通话和 HTTP/3 可能受影响。</p>
         <pre id="independentDNSStatus" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status">正在读取 DNS 防护状态…</pre>
         <details class="help"><summary>浏览器影响与恢复说明</summary>        <p class="muted">智能分流仍保留国内直连、境外走出口。此开关独立于应用保护：通过虚拟网卡内置 DNS 入口接管系统 DNS（不占用本机 53 端口），并限制 Chrome / Edge / Firefox 的安全 DNS 和 WebRTC（Firefox 暂时关闭 WebRTC，可能影响通话）；请完全退出并重启浏览器。智能分流、指定网站下，国内域名名单（geosite:cn）内且走直连的网站经阿里 / 腾讯加密 DNS（DoH）直连解析，与其直连流量一致，检测站等境外和未识别域名仍经出口；全局模式和应用保护下所有域名都经出口解析。出口离线时 DNS 保持阻断，其他软件也可能无法解析新域名。停用后恢复原 DNS 和浏览器策略；应用保护开启时 DNS 防护不能单独关闭。自带加密 DNS 的其他软件仍需单独检查。</p></details>
     </section>
@@ -119,13 +132,17 @@
     </section>
     <section class="card" data-page="protection" data-panel="timezone" role="tabpanel" aria-labelledby="tab-timezone" id="timeZoneBox">
       <div class="head"><h2>时区跟随</h2><span class="pill">可选</span></div>
-      <p class="page-intro">按实际联网出口的公网 IP 定位，支持韩国、新加坡、日本；不使用出口名称。修改整台 Windows 时区，关闭后恢复原设置。</p>
+      <p class="page-intro">按实测出口公网 IP 定位。支持韩国、新加坡、日本及已映射的美国时区。修改整台 Windows 的时区，关闭后恢复原设置。</p>
         <div class="row"><label><input type="checkbox" id="followExitTimeZone"> 自动跟随出口时区</label><button class="sm" id="saveExitTimeZoneFollow">保存时区跟随</button></div>
+        <div class="row"><label><input type="checkbox" id="followExitLanguage"> 同时跟随 Windows 显示语言</label></div>
+        <p class="footnote">显示语言需要对应语言包，重新登录 Windows 后生效。选择直连或关闭跟随会恢复保存的设置。</p>
+        <div class="row"><label for="followBrowserLanguage">跟随出口的浏览器</label><select id="followBrowserLanguage"><option value="">关闭</option><option value="chrome">Chrome</option><option value="edge">Microsoft Edge</option></select></div>
+        <p class="footnote">调整浏览器界面和网页首选语言。语言变更时会尝试重启已打开的浏览器，直连时恢复原设置。使用个人 Microsoft 账户登录的 Edge 配置可能无法应用网页首选语言。</p>
 
         <pre id="timeZoneFollowStatus" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status">正在读取时区设置…</pre>
       <div class="row"><button class="sm" id="openTimeSettings">Windows 时区设置</button><button class="sm" id="openLanguageSettings">Windows 语言设置</button></div>
       <p id="environmentHint" class="muted" role="status"></p>
-      <details class="help"><summary>跟随条件与恢复说明</summary>        <p class="muted">开启后根据 XT 已生效出口的实际地区修改整台 Windows 的时区；保存原设置，关闭或卸载时恢复。XT 负责时经 XT 出口检测，Clash 负责时经其代理检测；出口不可用、地区未知或尚无时区映射时保留当前值。用户/系统后来改动时暂停跟随，避免抢改。UTC 时间、语言和字体不随之修改；浏览器及 Claude/Codex 请重启核对。</p></details>
+      <details class="help"><summary>跟随条件与恢复说明</summary><p class="muted">按已确认的公网出口设置时区及所选语言。出口临时掉线或定位失败时保留当前设置。选择直连或关闭跟随后恢复原设置。</p></details>
     </section>
       <section class="card" data-page="apps" id="appPolicyBox">
         <div class="head"><h2>应用出口保护</h2><span class="pill">Windows x64</span></div>
@@ -217,5 +234,6 @@
 <script src="timezone.js"></script>
 <script src="dns-policy.js"></script>
 <script src="clash-coordination.js"></script>
+<script src="program-traffic.js"></script>
 </body>
 </html>

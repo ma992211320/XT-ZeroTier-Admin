@@ -34,6 +34,7 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, *store.Devic
 			return
 		}
 		if s.isAdminToken(tok) {
+			defer s.foreground(r)()
 			next(w, r, adminDevice)
 			return
 		}
@@ -43,6 +44,7 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, *store.Devic
 			fail(w, http.StatusForbidden, err.Error())
 			return
 		}
+		defer s.foreground(r)()
 		s.st.TouchDevice(d.ID, clientIP(r))
 		if v := r.Header.Get(proto.ClientVersionHeader); v != "" && v != d.ClientVersion {
 			s.st.NoteClientVersion(d.ID, v)
@@ -118,4 +120,17 @@ func (s *Server) requireProject(d *store.Device, projectID string, needUpload bo
 		return nil, nil, store.ErrDenied
 	}
 	return p, sh, nil
+}
+
+func (s *Server) foreground(r *http.Request) func() {
+	if s.onTransfer != nil && (strings.HasPrefix(r.URL.Path, "/api/download") || strings.HasPrefix(r.URL.Path, "/api/upload/") || strings.HasSuffix(r.URL.Path, "/download") || strings.HasSuffix(r.URL.Path, "/zip")) {
+		return s.onTransfer()
+	}
+	if s.onForeground != nil {
+		switch strings.SplitN(strings.TrimPrefix(r.URL.Path, "/api/"), "/", 2)[0] {
+		case "shares", "projects", "files", "search", "download", "upload", "versions", "scan", "drive":
+			return s.onForeground()
+		}
+	}
+	return func() {}
 }

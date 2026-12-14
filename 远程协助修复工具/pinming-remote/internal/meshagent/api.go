@@ -77,7 +77,7 @@ func (c *Client) Call(method, path, token string, body, out any) error {
 		resp, err = hc.Do(req)
 	}
 	if err != nil {
-		return errors.New("连不上服务器，请检查网络：" + err.Error())
+		return errors.New("连不上服务器，请检查网络：" + networkErrorText(err))
 	}
 	defer resp.Body.Close()
 	var r struct {
@@ -101,40 +101,49 @@ func (c *Client) Call(method, path, token string, body, out any) error {
 	return nil
 }
 
+type RegionalDNS struct {
+	Address string `json:"address"`
+	Port    uint16 `json:"port"`
+}
+
 // Route 本机要走的出口（网站上已选好的）。Mode / Items 是网站上设的分流方式，空表示用本机设置。
 type Route struct {
-	NetworkID  string   `json:"network_id"`
-	ExitID     int      `json:"exit_id"`
-	ExitMember string   `json:"exit_member"`
-	Label      string   `json:"label"`
-	Gateway    string   `json:"gateway"`
-	Ready      bool     `json:"ready"`
-	Mode       string   `json:"mode"`
-	Items      []string `json:"items"`
+	NetworkID       string       `json:"network_id"`
+	ExitID          int          `json:"exit_id"`
+	ExitMember      string       `json:"exit_member"`
+	Label           string       `json:"label"`
+	Gateway         string       `json:"gateway"`
+	Ready           bool         `json:"ready"`
+	RegionalDNS     *RegionalDNS `json:"regional_dns,omitempty"`
+	RegionalDNSPort uint16       `json:"regional_dns_port,omitempty"`
+	Mode            string       `json:"mode"`
+	Items           []string     `json:"items"`
 	// Fallback 备用线路：同一台出口在本机另一个网络里的地址，主线路连不上时才用
 	Fallback bool `json:"fallback"`
 }
 
 // Exit 网络里可选的一个出口。
 type Exit struct {
-	ID      int    `json:"id"`
-	Label   string `json:"label"`
-	Ready   bool   `json:"ready"`
-	Gateway string `json:"gateway"` // 出口的 ZeroTier IP，用来测延迟
+	ExitMember string `json:"exit_member,omitempty"`
+	ID         int    `json:"id"`
+	Label      string `json:"label"`
+	Ready      bool   `json:"ready"`
+	Gateway    string `json:"gateway"` // 出口的 ZeroTier IP，用来测延迟
 }
 
 // Network 本机所在网络的可选出口与当前选择。
 type Network struct {
-	NetworkID    string `json:"network_id"`
-	Name         string `json:"name"`
-	IsExit       bool   `json:"is_exit"`
-	CanChoose    bool   `json:"can_choose"`
-	Exits        []Exit `json:"exits"`
-	ChosenExitID int    `json:"chosen_exit_id"`
-	State        string `json:"state"`
-	Message      string `json:"message"`
-	Traffic      Usage  `json:"traffic"`
-	Blocked      string `json:"blocked"` // 选了服务器出口但账号流量不够时的原因
+	NetworkID      string `json:"network_id"`
+	Name           string `json:"name"`
+	IsExit         bool   `json:"is_exit"`
+	CanChoose      bool   `json:"can_choose"`
+	Exits          []Exit `json:"exits"`
+	ChosenExitID   int    `json:"chosen_exit_id"`
+	ChosenFallback bool   `json:"chosen_fallback,omitempty"`
+	State          string `json:"state"`
+	Message        string `json:"message"`
+	Traffic        Usage  `json:"traffic"`
+	Blocked        string `json:"blocked"` // 选了服务器出口但账号流量不够时的原因
 }
 
 // Quota 本账号的出口流量额度（只管服务器出口），每月 1 号重算。
@@ -181,6 +190,16 @@ func (c *Client) ReportLatency(token, node string, samples []LatencySample) (int
 
 // FetchConfig 本机要走的出口和各网络可选出口。extra 是随请求带给网站后台的设备信息
 // （host 主机名、status 本机出口状态、cmd=1 支持远程指令），可为空。
+// networkErrorText 去掉 url.Error 自带的完整请求地址。请求地址的查询参数携带上一轮状态
+// （含上一次错误文本），原样拼接会让错误逐轮自我嵌套，最终撑爆状态接口。
+func networkErrorText(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return ue.Err.Error()
+	}
+	return err.Error()
+}
+
 func (c *Client) FetchConfig(token, node string, networks []string, extra url.Values) (Config, error) {
 	var cfg Config
 	q := url.Values{"node": {node}, "networks": {strings.Join(networks, ",")}}

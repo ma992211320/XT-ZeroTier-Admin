@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"pinming-projects/internal/store"
 	"time"
 
 	"pinming-projects/internal/license"
@@ -12,8 +14,12 @@ import (
 
 // CloudRetainView 界面上「云端保留」一列：没开通云端时 Enabled=false，整列不显示。
 type CloudRetainView struct {
-	Enabled  bool     `json:"enabled"`
-	Projects []string `json:"projects"`
+	Enabled      bool                      `json:"enabled"`
+	Projects     []string                  `json:"projects"`
+	Shares       []string                  `json:"retain_shares"`
+	Individual   []string                  `json:"individual_projects"`
+	Progress     map[string]mirrorProgress `json:"progress"`
+	ServiceState string                    `json:"service_state,omitempty"`
 }
 
 func (a *App) cloudStorage() (*pmcloud.Storage, error) {
@@ -28,14 +34,22 @@ func (a *App) cloudStorage() (*pmcloud.Storage, error) {
 	}, nil
 }
 
-func (a *App) cloudRetain(projectID string, on *bool) (CloudRetainView, error) {
+func (a *App) cloudRetain(projectID, shareID string, on *bool) (CloudRetainView, error) {
 	api, err := a.cloudStorage()
 	if err != nil {
-		return CloudRetainView{}, nil // 没绑定就当没开通，不报错
+		if on != nil {
+			return CloudRetainView{}, err
+		}
+		return CloudRetainView{}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	st, err := api.Retain(ctx, projectID, on)
+	var st *pmcloud.RetainState
+	if shareID != "" {
+		st, err = api.ShareRetain(ctx, shareID, *on)
+	} else {
+		st, err = api.Retain(ctx, projectID, on)
+	}
 	if err != nil {
 		if on == nil && (pmcloud.IsCode(err, "NOT_SUPPORTED") || pmcloud.IsCode(err, "TOKEN_INVALID")) {
 			return CloudRetainView{}, nil
@@ -45,12 +59,44 @@ func (a *App) cloudRetain(projectID string, on *bool) (CloudRetainView, error) {
 	if st.Projects == nil {
 		st.Projects = []string{}
 	}
-	return CloudRetainView{Enabled: st.Enabled, Projects: st.Projects}, nil
+	if shareID != "" && (st.Shares == nil || containsStr(st.Shares, shareID) != *on) {
+		return CloudRetainView{}, errors.New("网站未确认共享云端保留设置，请刷新后重试")
+	}
+	a.detailScopes.remember("project", a.bs.Root, st.Enabled, st.Projects, nil)
+	view := CloudRetainView{Enabled: st.Enabled, Projects: st.Projects, Shares: st.Shares, Individual: st.Individual, Progress: make(map[string]mirrorProgress)}
+	if len(st.Projects) > 0 {
+		view.ServiceState = serviceState()
+	}
+	for _, id := range st.Projects {
+		if progress, ok := readMirrorProgress(a.bs.Root, id); ok {
+			view.Progress[id] = progress
+		}
+	}
+	if on != nil && !*on {
+		if projectID != "" && !containsStr(st.Projects, projectID) {
+			_ = os.Remove(mirrorProgressPath(a.bs.Root, projectID))
+		}
+		if shareID != "" {
+			projects, e := a.ListAllProjects()
+			if e == nil {
+				retained := make(map[string]bool, len(st.Projects))
+				for _, id := range st.Projects {
+					retained[id] = true
+				}
+				for _, p := range projects {
+					if p.ShareID == shareID && !retained[p.ID] {
+						_ = os.Remove(mirrorProgressPath(a.bs.Root, p.ID))
+					}
+				}
+			}
+		}
+	}
+	return view, nil
 }
 
 // CloudRetainState 哪些项目开着云端保留。
 func (a *App) CloudRetainState() (CloudRetainView, error) {
-	return a.cloudRetain("", nil)
+	return a.cloudRetain("", "", nil)
 }
 
 // SetCloudRetain 开关某个项目的云端保留。开启后服务几分钟内把本地文件推上去；关闭会删掉云端副本。
@@ -58,7 +104,21 @@ func (a *App) SetCloudRetain(projectID string, on bool) (CloudRetainView, error)
 	if projectID == "" {
 		return CloudRetainView{}, errors.New("没选项目")
 	}
-	return a.cloudRetain(projectID, &on)
+	return a.cloudRetain(projectID, "", &on)
+}
+
+// SetShareMirrorRetain controls automatic retention of all projects in a project share.
+func (a *App) SetShareMirrorRetain(shareID string, on bool) (CloudRetainView, error) {
+	shares, err := a.ListShares()
+	if err != nil {
+		return CloudRetainView{}, err
+	}
+	for _, sh := range shares {
+		if sh.ID == shareID && sh.Kind != store.ShareKindScan {
+			return a.cloudRetain("", shareID, &on)
+		}
+	}
+	return CloudRetainView{}, errors.New("未找到这个项目共享")
 }
 
 // CloudPlans 概览里的「云端容量」：已用、总量、扩容套餐、当前订阅。没绑定或网站不支持时返回 nil。

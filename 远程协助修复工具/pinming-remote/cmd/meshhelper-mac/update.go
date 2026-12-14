@@ -23,9 +23,13 @@ import (
 	"time"
 )
 
-const updateBase = panel + "/downloads/xtmesh-mac/"
+// Release builds use the production base. Integration builds can set this at link time.
+var updateBase = panel + "/downloads/xtmesh-mac/"
+
+const updateManifestName = "update-signed.json"
 const updatePublicKey = "LItbneWQfd6qy5+Zj4mVUxzflIzc1EjOpi+6lB9nKw4="
 const maxUpdateSize = 150 << 20
+const updateAppName = "XT组网助手.app"
 
 type releaseManifest struct {
 	Version  string `json:"version"`
@@ -101,7 +105,7 @@ func checkRelease(ctx context.Context, c *http.Client, base string, key ed25519.
 	var m releaseManifest
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	envelope, e := fetchSmall(ctx, c, base+"update.json", 65536)
+	envelope, e := fetchSmall(ctx, c, base+updateManifestName, 65536)
 	if e != nil {
 		return m, e
 	}
@@ -228,19 +232,39 @@ func plistStrings(data []byte) (map[string]string, error) {
 	}
 }
 
-func verifyApp(app, version string) error {
+func updateExecutable(app, version string) (string, error) {
 	b, e := os.ReadFile(filepath.Join(app, "Contents", "Info.plist"))
 	if e != nil {
-		return e
+		return "", e
 	}
 	p, e := plistStrings(b)
 	if e != nil {
+		return "", e
+	}
+	exe := p["CFBundleExecutable"]
+	if p["CFBundleIdentifier"] != "com.xt.meshmac.ui" || p["CFBundleShortVersionString"] != version ||
+		(exe != "XTMeshHelperMac" && exe != "XTLauncher") || (exe == "XTLauncher" && p["CFBundleVersion"] != version) {
+		return "", errors.New("应用身份或版本与已签名清单不符")
+	}
+	return exe, nil
+}
+
+func verifyApp(app, version string) error {
+	exe, e := updateExecutable(app, version)
+	if e != nil {
 		return e
 	}
-	if p["CFBundleIdentifier"] != "com.xt.meshmac.ui" || p["CFBundleExecutable"] != "XTMeshHelperMac" || p["CFBundleShortVersionString"] != version {
-		return errors.New("应用身份或版本与已签名清单不符")
+	if e = verifyArm64(appExecutable(app)); e != nil {
+		return e
 	}
-	f, e := os.Open(filepath.Join(app, "Contents", "MacOS", "XTMeshHelperMac"))
+	if exe == "XTLauncher" {
+		return verifyArm64(filepath.Join(app, "Contents", "MacOS", exe))
+	}
+	return nil
+}
+
+func verifyArm64(binary string) error {
+	f, e := os.Open(binary)
 	if e != nil {
 		return e
 	}
@@ -253,6 +277,15 @@ func verifyApp(app, version string) error {
 		return errors.New("更新包不是 Apple 芯片 Mac 程序")
 	}
 	return nil
+}
+
+func appFileMode(name string) os.FileMode {
+	switch name {
+	case "Contents/MacOS/XTMeshHelperMac", "Contents/MacOS/XTLauncher":
+		return 0755
+	default:
+		return 0644
+	}
 }
 
 func extractRelease(archive, dest, version string) (string, error) {
@@ -286,6 +319,10 @@ func extractRelease(archive, dest, version string) (string, error) {
 		}
 		expanded += f.UncompressedSize64
 	}
+	appRoot := root
+	if root != updateAppName {
+		appRoot = path.Join(root, updateAppName)
+	}
 	seen := map[string]bool{}
 	for _, f := range z.File {
 		name := strings.TrimSuffix(f.Name, "/")
@@ -293,6 +330,9 @@ func extractRelease(archive, dest, version string) (string, error) {
 			return "", errors.New("更新包含重复路径")
 		}
 		seen[name] = true
+		if name != appRoot && !strings.HasPrefix(name, appRoot+"/") {
+			continue
+		}
 		target := filepath.Join(dest, filepath.FromSlash(name))
 		if f.FileInfo().IsDir() {
 			if e = os.MkdirAll(target, 0755); e != nil {
@@ -303,10 +343,7 @@ func extractRelease(archive, dest, version string) (string, error) {
 		if e = os.MkdirAll(filepath.Dir(target), 0755); e != nil {
 			return "", e
 		}
-		mode := os.FileMode(0600)
-		if strings.HasSuffix(name, ".app/Contents/MacOS/XTMeshHelperMac") {
-			mode = 0755
-		}
+		mode := appFileMode(strings.TrimPrefix(name, appRoot+"/"))
 		out, e := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 		if e != nil {
 			return "", e
@@ -326,7 +363,7 @@ func extractRelease(archive, dest, version string) (string, error) {
 			return "", e
 		}
 	}
-	app := filepath.Join(dest, root, "XT组网助手.app")
+	app := filepath.Join(dest, filepath.FromSlash(appRoot))
 	if e = verifyApp(app, version); e != nil {
 		return "", e
 	}

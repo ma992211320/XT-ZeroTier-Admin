@@ -12,8 +12,15 @@ trait ScanCloudActions {
             expected_files INT NOT NULL DEFAULT 0 COMMENT '这轮同步开始时储存端报的文件总数，0 = 没报（老版本）',
             PRIMARY KEY(license_id,share_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-        // 老库补列：网页端首次同步中显示「已同步 N / 共 M 个文件」要用
-        try { $db->execute("ALTER TABLE pm_scan_shares ADD COLUMN expected_files INT NOT NULL DEFAULT 0"); } catch (\Exception $e) { /* 已有这一列 */ }
+        // NULL distinguishes a legacy in-flight draft from an explicitly bound empty previous generation.
+        foreach (['expected_files'=>'INT NOT NULL DEFAULT 0', 'previous_snapshot'=>'CHAR(32) DEFAULT NULL', 'draft_has_files'=>'TINYINT DEFAULT NULL',
+                  'gc_pending'=>'TINYINT NOT NULL DEFAULT 0', 'gc_file_cursor'=>'BIGINT NOT NULL DEFAULT 0'] as $column=>$definition) {
+            try {
+                $db->execute("ALTER TABLE pm_scan_shares ADD COLUMN $column $definition");
+            } catch (\PDOException $e) {
+                if ((string)$e->getCode() !== '42S21' && (int)($e->errorInfo[1] ?? 0) !== 1060) { throw $e; }
+            }
+        }
         $db->execute("CREATE TABLE IF NOT EXISTS pm_scan_entries (
             license_id INT NOT NULL, share_id VARCHAR(64) NOT NULL, snapshot CHAR(32) NOT NULL,
             path_hash CHAR(64) CHARACTER SET ascii NOT NULL, parent_hash CHAR(64) CHARACTER SET ascii NOT NULL,
@@ -123,16 +130,26 @@ trait ScanCloudActions {
                 throw new CloudFault('SOURCE_CHANGED','扫描目录身份已改变，请确认新目录并重新开启',409);
             }
             $rev=bin2hex(random_bytes(16));
-            // 上一轮没跑完的草稿记录留一代（响应里的 previous）：新一轮开始时按路径、大小、修改时间批量核对（scanReuse），
-            // 已经登记过的文件不必再读一遍算校验值。更早的版本照旧删；留下的这一代在发布、关闭共享、72 小时无动作清理时一起删。
-            $previous=(string)$r['draft'];
-            $this->db->execute('DELETE FROM pm_scan_entries WHERE license_id=? AND share_id=? AND snapshot NOT IN (?,?,?)',[$lid,$sid,$r['active'],$previous,$rev]);
-            $this->db->execute('UPDATE pm_scan_shares SET touched_at=NOW(),draft=?,source_identity=?,expected_files=? WHERE license_id=? AND share_id=?',[$rev,$source,$expected,$lid,$sid]);
-            // 上传完的文件要留着：重来时 scanInit 按「路径 + 大小 + 校验值」找到就直接复用，不必重传。首次同步动辄几十 GB，
-            // 储存端重启、同步期间目录有变动、网站维护都会让这一轮从头再来，以前每次重来都是全部作废重传。
-            // 没传完的分块上传复用不了（客户端每次重来都换新的操作 ID），照旧回收，免得分块会话一直占着空间。
-            // 源目录里已经没有的文件，等 scanCommit 发布、关闭共享或 72 小时无动作的 scanSweep 再回收。
-            $this->scanReclaim($lid,$sid,"('uploading')");
+            $previous='';
+            if ($r['draft']!=='') {
+                $hasEntries=$this->db->fetchOne('SELECT path_hash FROM pm_scan_entries WHERE license_id=? AND share_id=? AND snapshot=? LIMIT 1',[$lid,$sid,$r['draft']]);
+                $previous=$this->scanPrevious($lid,$sid,$r);
+                // New clients submit all directories first. An interruption there cannot
+                // make that directory-only generation a useful replacement for file reuse.
+                if ($hasEntries && ($r['draft_has_files']===null || (int)$r['draft_has_files']===1 || $previous==='')) {
+                    $previous=$r['draft'];
+                }
+            }
+            $this->db->execute('UPDATE pm_scan_shares SET touched_at=NOW(),draft=?,previous_snapshot=?,draft_has_files=0,source_identity=?,expected_files=?,gc_pending=1 WHERE license_id=? AND share_id=?',[$rev,$previous,$source,$expected,$lid,$sid]);
+            // Interrupted multipart uploads are scoped to the superseded draft. This lookup
+            // uses idx_license_project; ready objects remain reusable while a draft is being built.
+            if ($r['draft']!=='') {
+                $abandoned=$this->db->fetchAll("SELECT id FROM pm_cloud_files WHERE license_id=? AND project_id=? AND role='scan' AND state='uploading' AND share_id=? LIMIT 128",[$lid,$r['draft'],$sid]) ?: [];
+                $this->scanRetireFileIDs($lid,$sid,array_column($abandoned,'id'),"('uploading')");
+            }
+            $r['draft']=$rev;
+            $r['previous_snapshot']=$previous;
+            $this->scanPruneEntries($lid,$sid,$r,128);
             return ['snapshot'=>$rev,'previous'=>$previous];
         });
     }
@@ -144,26 +161,105 @@ trait ScanCloudActions {
             AND NOT EXISTS (SELECT 1 FROM pm_scan_entries e WHERE e.license_id=? AND e.share_id=? AND e.file_id=pm_cloud_files.id)",[$lid,$sid,$lid,$sid]);
     }
 
+    // Seek past protected generations using the leading columns of the entries primary key.
+    private function scanNextObsolete($lid,$sid,array $keep,$after='') {
+        do {
+            $row=$this->db->fetchOne('SELECT snapshot FROM pm_scan_entries WHERE license_id=? AND share_id=? AND snapshot>? ORDER BY snapshot LIMIT 1',[$lid,$sid,$after]);
+            if (!$row) { return ''; }
+            $after=$row['snapshot'];
+        } while (in_array($after,$keep,true));
+        return $after;
+    }
+
+    private function scanPrevious($lid,$sid,array $r) {
+        if ($r['previous_snapshot']!==null) { return $r['previous_snapshot']; }
+        if ($r['draft']==='') { return ''; }
+        // Before this column existed, begin retained exactly active + old draft.
+        // Only recover an unambiguous extra generation for this one share and binding.
+        $keep=[$r['active'],$r['draft']];
+        $old=$this->scanNextObsolete($lid,$sid,$keep);
+        return $old!=='' && $this->scanNextObsolete($lid,$sid,$keep,$old)==='' ? $old : '';
+    }
+
+    // The caller holds the license lock. A superseded generation cannot acquire new entries.
+    // Return true if there are more superseded entries to remove after this one bounded batch.
+    private function scanPruneEntries($lid,$sid,array $r,$limit) {
+        $keep=[$r['active'],$r['draft'],$this->scanPrevious($lid,$sid,$r)];
+        $old=$this->scanNextObsolete($lid,$sid,$keep);
+        if ($old==='') { return false; }
+        $key=[$lid,$sid,$old];
+        $rows=$this->db->fetchAll('SELECT path_hash FROM pm_scan_entries WHERE license_id=? AND share_id=? AND snapshot=? ORDER BY path_hash LIMIT '.($limit+1),$key);
+        $more=count($rows)>$limit;
+        if ($rows) {
+            $last=$rows[min(count($rows),$limit)-1]['path_hash'];
+            $this->db->execute('DELETE FROM pm_scan_entries WHERE license_id=? AND share_id=? AND snapshot=? AND path_hash<=?',array_merge($key,[$last]));
+        }
+        return $more || $this->scanNextObsolete($lid,$sid,$keep,$old)!=='';
+    }
+
+    private function scanRetireFileIDs($lid,$sid,array $ids,$states) {
+        if (!$ids) { return; }
+        $placeholders=implode(',',array_fill(0,count($ids),'?'));
+        $this->db->execute("UPDATE pm_cloud_files SET state='deleting',note='扫描镜像已释放'
+            WHERE id IN ($placeholders) AND license_id=? AND share_id=? AND role='scan' AND state IN $states
+            AND NOT EXISTS (SELECT 1 FROM pm_scan_entries e WHERE e.license_id=? AND e.share_id=? AND e.file_id=pm_cloud_files.id)",array_merge($ids,[$lid,$sid,$lid,$sid]));
+    }
+
+    // Scan the two state ranges by primary ID within idx_license_state. Bounded reads include
+    // other shares of this license so a small share never forces a whole-table orphan search.
+    private function scanCleanBatch($lid,$sid,array $r,$limit) {
+        if ($this->scanPruneEntries($lid,$sid,$r,$limit)) { return true; }
+        if ($r['draft']!=='') {
+            $this->db->execute('UPDATE pm_scan_shares SET gc_pending=0 WHERE license_id=? AND share_id=?',[$lid,$sid]);
+            return false;
+        }
+        $cursor=(int)$r['gc_file_cursor'];
+        $files=[];
+        foreach (['uploading','ready'] as $state) {
+            $rows=$this->db->fetchAll('SELECT id,share_id,role FROM pm_cloud_files WHERE license_id=? AND state=? AND id>? ORDER BY id LIMIT '.($limit+1),[$lid,$state,$cursor]) ?: [];
+            foreach ($rows as $f) { $files[(int)$f['id']]=$f; }
+        }
+        ksort($files,SORT_NUMERIC);
+        $more=count($files)>$limit;
+        $dead=[];
+        foreach (array_slice($files,0,$limit,true) as $cursor=>$f) {
+            if ($f['role']==='scan' && $f['share_id']===$sid) { $dead[]=$cursor; }
+        }
+        $this->scanRetireFileIDs($lid,$sid,$dead,"('uploading','ready')");
+        // A publication during an existing sweep may release references behind its
+        // cursor. Finish that pass before starting one new pass from the beginning.
+        $pending=$more ? (int)$r['gc_pending'] : ((int)$r['gc_pending']===2 ? 1 : 0);
+        $this->db->execute('UPDATE pm_scan_shares SET gc_pending=?,gc_file_cursor=? WHERE license_id=? AND share_id=?',[$pending,$more?$cursor:0,$lid,$sid]);
+        return $pending!==0;
+    }
+
     private function scanSweep($lid) {
         $cutoff=date('Y-m-d H:i:s',time()-self::STALE_UPLOAD_HOURS*3600);
         $candidates=$this->db->fetchAll("SELECT c.share_id FROM pm_scan_shares c LEFT JOIN storaged_acl_shares s ON s.license_id=c.license_id AND s.share_id=c.share_id AND s.kind='scan'
-            WHERE c.license_id=? AND (s.share_id IS NULL OR (c.draft<>'' AND c.touched_at<?)) LIMIT 20",[$lid,$cutoff]) ?: [];
+            WHERE c.license_id=? AND (c.gc_pending<>0 OR s.share_id IS NULL OR (c.draft<>'' AND c.touched_at<?)) ORDER BY c.share_id",[$lid,$cutoff]) ?: [];
+        // Each share gets a bounded maintenance budget; release the lock between batches.
         foreach ($candidates as $c) {
             $sid=$c['share_id'];
-            $this->scanTransaction($lid,function() use ($lid,$sid,$cutoff) {
-                $r=$this->db->fetchOne('SELECT draft,touched_at,active FROM pm_scan_shares WHERE license_id=? AND share_id=?',[$lid,$sid]);
-                if (!$r) { return; }
-                $exists=$this->db->fetchOne("SELECT share_id FROM storaged_acl_shares WHERE license_id=? AND share_id=? AND kind='scan'",[$lid,$sid]);
-                if (!$exists) {
-                    $this->db->execute('DELETE FROM pm_scan_shares WHERE license_id=? AND share_id=?',[$lid,$sid]);
-                    $this->db->execute('DELETE FROM pm_scan_entries WHERE license_id=? AND share_id=?',[$lid,$sid]);
-                } elseif ($r['draft']!=='' && $r['touched_at']<$cutoff) {
-                    // 草稿和留给下一轮核对用的上一代（scanBegin）都不是发布版本，一起清掉
-                    $this->db->execute('DELETE FROM pm_scan_entries WHERE license_id=? AND share_id=? AND snapshot<>?',[$lid,$sid,$r['active']]);
-                    $this->db->execute("UPDATE pm_scan_shares SET draft='' WHERE license_id=? AND share_id=?",[$lid,$sid]);
-                } else { return; }
-                $this->scanReclaim($lid,$sid);
-            });
+            for ($i=0;$i<8;$i++) {
+                $more=$this->scanTransaction($lid,function() use ($lid,$sid,$cutoff) {
+                    $r=$this->db->fetchOne('SELECT * FROM pm_scan_shares WHERE license_id=? AND share_id=?',[$lid,$sid]);
+                    if (!$r) { return false; }
+                    $exists=$this->db->fetchOne("SELECT share_id FROM storaged_acl_shares WHERE license_id=? AND share_id=? AND kind='scan'",[$lid,$sid]);
+                    $expired=$r['draft']!=='' && $r['touched_at']<$cutoff;
+                    if ((!$exists && ($r['active']!=='' || $r['draft']!=='' || !$r['gc_pending'])) || $expired) {
+                        if (!$exists) { $r['active']=''; }
+                        $r['draft']=''; $r['previous_snapshot']=''; $r['gc_pending']=$r['gc_file_cursor']>0 ? 2 : 1;
+                        $this->db->execute("UPDATE pm_scan_shares SET active=?,draft='',previous_snapshot='',draft_has_files=0,gc_pending=? WHERE license_id=? AND share_id=?",[$r['active'],$r['gc_pending'],$lid,$sid]);
+                    }
+                    if (!$r['gc_pending']) { return false; }
+                    $more=$this->scanCleanBatch($lid,$sid,$r,1024);
+                    if (!$exists && !$more) {
+                        $this->db->execute('DELETE FROM pm_scan_shares WHERE license_id=? AND share_id=?',[$lid,$sid]);
+                    }
+                    return $more;
+                });
+                if (!$more) { break; }
+            }
         }
     }
 
@@ -209,6 +305,7 @@ trait ScanCloudActions {
             }
             $want[]=['h'=>self::scanHash(self::scanPath($f['path'] ?? '')),'size'=>$f['size'],'mtime'=>$f['mtime']];
         }
+        if ($this->scanPrevious($lid,$sid,$state)!==$prev) { return ['file_ids'=>array_fill(0,count($want),0)]; }
         $found=[];
         foreach (array_chunk($want,200) as $part) {
             $rows=$this->db->fetchAll("SELECT e.path_hash,e.mtime,e.file_id,f.size FROM pm_scan_entries e JOIN pm_cloud_files f ON f.id=e.file_id AND f.license_id=e.license_id AND f.share_id=e.share_id AND f.role='scan' AND f.state='ready' AND f.name=e.path_hash WHERE e.license_id=? AND e.share_id=? AND e.snapshot=? AND e.is_dir=0 AND e.path_hash IN (".implode(',',array_fill(0,count($part),'?')).")",array_merge([$lid,$sid,$prev],array_column($part,'h'))) ?: [];
@@ -241,7 +338,8 @@ trait ScanCloudActions {
         $entries=$b['entries'] ?? null;
         if (!is_array($entries) || count($entries)>500) { throw new CloudFault('INVALID_INPUT','每批最多500条',400); }
         return $this->scanTransaction($lid,function() use($lid,$sid,$rev,$entries) {
-            $this->scanDraft($lid,$sid,$rev);
+            $state=$this->scanDraft($lid,$sid,$rev);
+            $hasFiles=false;
             foreach ($entries as $e) {
                 if (!is_array($e) || !is_bool($e['is_dir'] ?? null) || !is_int($e['mtime'] ?? null)) {
                     throw new CloudFault('INVALID_INPUT','目录记录格式错误',400);
@@ -252,6 +350,7 @@ trait ScanCloudActions {
                 if (!$dir && !$this->db->fetchOne("SELECT id FROM pm_cloud_files WHERE id=? AND license_id=? AND share_id=? AND role='scan' AND state='ready' AND name=?",[$id,$lid,$sid,$hash])) {
                     throw new CloudFault('SCAN_CHANGED','文件版本尚未就绪或不属于该路径',409);
                 }
+                if (!$dir) { $hasFiles=true; }
                 $pk=[$lid,$sid,$rev,$hash];
                 $old=$this->db->fetchOne('SELECT path,file_id,mtime,is_dir FROM pm_scan_entries WHERE license_id=? AND share_id=? AND snapshot=? AND path_hash=?',$pk);
                 if ($old) {
@@ -263,7 +362,12 @@ trait ScanCloudActions {
                 $this->db->execute('INSERT INTO pm_scan_entries (license_id,share_id,snapshot,path_hash,parent_hash,path,name,is_dir,file_id,mtime) VALUES (?,?,?,?,?,?,?,?,?,?)',
                     array_merge($pk,[self::scanHash($parent),$p,$leaf,$dir?1:0,$id,$mtime]));
             }
-            $this->db->execute('UPDATE pm_scan_shares SET touched_at=NOW() WHERE license_id=? AND share_id=?',[$lid,$sid]);
+            if (!empty($state['gc_pending']) && $entries) {
+                if (!$this->scanPruneEntries($lid,$sid,$state,count($entries))) {
+                    $this->db->execute('UPDATE pm_scan_shares SET gc_pending=0 WHERE license_id=? AND share_id=?',[$lid,$sid]);
+                }
+            }
+            $this->db->execute('UPDATE pm_scan_shares SET touched_at=NOW()'.($hasFiles?',draft_has_files=1':'').' WHERE license_id=? AND share_id=?',[$lid,$sid]);
             return ['received'=>count($entries)];
         });
     }
@@ -281,9 +385,10 @@ trait ScanCloudActions {
             if ((int)$total['total']!==$count) { throw new CloudFault('SCAN_INCOMPLETE','收到的目录记录数与完整扫描不一致',409); }
             $broken=$this->db->fetchOne('SELECT e.path FROM pm_scan_entries e LEFT JOIN pm_scan_entries p ON p.license_id=e.license_id AND p.share_id=e.share_id AND p.snapshot=e.snapshot AND p.path_hash=e.parent_hash AND p.is_dir=1 WHERE e.license_id=? AND e.share_id=? AND e.snapshot=? AND e.parent_hash<>? AND p.path_hash IS NULL LIMIT 1',[$lid,$sid,$rev,self::scanHash('')]);
             if ($broken) { throw new CloudFault('SCAN_INCOMPLETE','清单缺少父目录',409); }
-            $this->db->execute("UPDATE pm_scan_shares SET active=?,draft='' WHERE license_id=? AND share_id=?",[$rev,$lid,$sid]);
-            $this->db->execute('DELETE FROM pm_scan_entries WHERE license_id=? AND share_id=? AND snapshot<>?',[$lid,$sid,$rev]);
-            $this->scanReclaim($lid,$sid);
+            $r['gc_pending']=$r['gc_file_cursor']>0 ? 2 : 1;
+            $this->db->execute("UPDATE pm_scan_shares SET active=?,draft='',previous_snapshot='',draft_has_files=0,gc_pending=? WHERE license_id=? AND share_id=?",[$rev,$r['gc_pending'],$lid,$sid]);
+            $r['active']=$rev; $r['draft']=''; $r['previous_snapshot']='';
+            $this->scanCleanBatch($lid,$sid,$r,128);
             return ['published'=>true];
         });
     }

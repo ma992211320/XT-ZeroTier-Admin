@@ -335,7 +335,7 @@
         function renderToolbar() {
             var share = shareOf(st), projects = (share && share.projects) || [];
             E.project.hidden = E.cats.hidden = st.kind !== 'project';
-            E.searchWrap.hidden = st.kind !== 'scan';
+            E.searchWrap.hidden = !st.share;
             renderSyncNote();
             if (st.kind !== 'project') { return; }
             clear(E.project);
@@ -350,7 +350,7 @@
             if (!inList(cats, st.category)) { st.category = cats[0] || ''; st.segs = []; }
             cats.forEach(function (c) {
                 var b = el(doc, 'button', { class: 'cf-chip' + (c === st.category ? ' is-on' : ''), type: 'button', text: c });
-                b.addEventListener('click', function () { st.category = c; st.segs = []; renderToolbar(); renderCrumb(); loadList(true); });
+                b.addEventListener('click', function () { st.category = c; st.segs = []; st.query = ''; E.search.value = ''; renderToolbar(); renderCrumb(); loadList(true); });
                 E.cats.appendChild(b);
             });
         }
@@ -447,19 +447,19 @@
             }
             if (reset) { st.offset = 0; st.entries = []; E.zipLine.hidden = true; renderCrumb(); }   // 换了目录：上一次打包的提示不再适用，按钮等新列表到了再定
             var q = { op: 'list', kind: st.kind, license_id: st.license, share_id: st.share };
-            if (st.kind === 'project') { q.project_id = st.project; q.category = st.category; q.rel_dir = st.segs.join('/'); }
+            if (st.kind === 'project') { q.project_id = st.project; q.category = st.category; q.rel_dir = st.segs.join('/'); q.query = st.query; q.offset = st.offset; q.limit = 200; }
             else { q.path = st.segs.join('/'); q.query = st.query; q.snapshot = st.snapshot; q.limit = 200; q.offset = st.offset; q.include_progress = false; }
             if (reset) { renderLoading('正在读取目录…'); } else { E.count.textContent = '正在读取…'; }
             E.more.disabled = true;
             return api(q, request).then(function (d) {
                 if (my !== seq) { return; }
                 var entries, sh = shareOf(st);
-                if (st.kind === 'project') { st.retain = !!d.retain; st.hasMore = false; }
+                if (st.kind === 'project') { st.retain = !!d.retain; st.hasMore = !!d.has_more; }
                 else { st.retain = false; st.snapshot = d.snapshot; st.hasMore = !!d.has_more; }
                 entries = normalize(d);
                 st.offset = st.offset + entries.length;
                 // 首次同步时清单边同步边变长，按名称排序分页会错位：追加时按路径去重
-                var seen = {};
+                var seen = Object.create(null);
                 st.entries.forEach(function (e) { seen[e.path || e.name] = true; });
                 entries = entries.filter(function (e) { var k = e.path || e.name; if (seen[k]) { return false; } seen[k] = true; return true; });
                 st.entries = st.entries.concat(entries);
@@ -493,7 +493,7 @@
         function normalize(d) {
             if (st.kind === 'project') {
                 return (d.dirs || []).map(function (name) { return { isDir: true, name: name }; })
-                    .concat((d.files || []).map(function (f) { return { isDir: false, id: f.id, name: f.name, size: f.size, time: f.time, pending: !!f.pending, by: f.by }; }));
+                    .concat((d.files || []).map(function (f) { return { isDir: false, id: f.id, name: f.name, path: f.path || '', size: f.size, time: f.time, pending: !!f.pending, by: f.by }; }));
             }
             return (d.entries || []).map(function (e) {
                 return e.is_dir ? { isDir: true, name: e.name, path: e.path } : { isDir: false, id: e.file_id, name: e.name, path: e.path, size: e.size, time: e.mtime };
@@ -526,7 +526,8 @@
         }
 
         function nameButton(e) {
-            var b = el(doc, 'button', { class: 'cf-name', type: 'button', title: e.name }, [el(doc, 'i', { class: 'bi ' + iconOf(e), 'aria-hidden': 'true' }), el(doc, 'span', { text: e.name })]);
+            var label = st.query && st.kind === 'project' && e.path ? e.path : e.name;
+            var b = el(doc, 'button', { class: 'cf-name', type: 'button', title: label }, [el(doc, 'i', { class: 'bi ' + iconOf(e), 'aria-hidden': 'true' }), el(doc, 'span', { text: label })]);
             b.addEventListener('click', function () {
                 if (e.isDir) { st.query = ''; E.search.value = ''; st.segs.push(e.name); renderCrumb(); loadList(true); }
                 else { openPreview(st.entries.indexOf(e)); }
@@ -713,7 +714,7 @@
             renderCrumb();
             loadStatus();
         });
-        E.project.addEventListener('change', function () { st.project = E.project.value; st.category = ''; st.segs = []; renderToolbar(); renderCrumb(); loadList(true); });
+        E.project.addEventListener('change', function () { st.project = E.project.value; st.category = ''; st.segs = []; st.query = ''; E.search.value = ''; renderToolbar(); renderCrumb(); loadList(true); });
         E.search.addEventListener('input', function () {
             if (searchTimer) { clearTimeout(searchTimer); }
             var v = E.search.value.trim();

@@ -171,6 +171,10 @@ type Client struct {
 }
 
 func (c *Client) request(ctx context.Context, method, path string, payload any, out any) error {
+	return c.requestLimit(ctx, method, path, payload, out, 1<<20)
+}
+
+func (c *Client) requestLimit(ctx context.Context, method, path string, payload any, out any, limit int64) error {
 	var body io.Reader
 	if payload != nil {
 		raw, _ := json.Marshal(payload)
@@ -198,7 +202,7 @@ func (c *Client) request(ctx context.Context, method, path string, payload any, 
 		return fmt.Errorf("Clash 管理接口返回 HTTP %d", response.StatusCode)
 	}
 	if out != nil {
-		if err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(out); err != nil {
+		if err = json.NewDecoder(io.LimitReader(response.Body, limit)).Decode(out); err != nil {
 			return fmt.Errorf("Clash 管理接口返回数据无效")
 		}
 	}

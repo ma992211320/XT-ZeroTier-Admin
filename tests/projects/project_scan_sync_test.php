@@ -39,9 +39,10 @@ class ScanTestDb {
           CREATE TABLE storaged_acl_shares(id INTEGER PRIMARY KEY, license_id INT, share_id TEXT, name TEXT, kind TEXT, sort INT, detail_json TEXT);
           CREATE TABLE storaged_acl_devices(id INTEGER PRIMARY KEY, license_id INT, device_id TEXT, account_id INT, account_name TEXT, status TEXT, perms_json TEXT);
           CREATE TABLE storaged_acl_commands(id INTEGER PRIMARY KEY AUTOINCREMENT, license_id INT, device_id TEXT, action TEXT, payload_json TEXT, status TEXT DEFAULT 'pending');
+          CREATE TABLE pm_cloud_mirror_policy(license_id INT NOT NULL, kind TEXT NOT NULL, scope_id TEXT NOT NULL, PRIMARY KEY(license_id,kind,scope_id));
           CREATE TABLE pm_cloud_projects(id INTEGER PRIMARY KEY AUTOINCREMENT, license_id INT, share_id TEXT, project_id TEXT, name TEXT, categories_json TEXT, retain INT DEFAULT 0, pending INT DEFAULT 0, type TEXT DEFAULT '', created_by TEXT DEFAULT '', created_device TEXT DEFAULT '', updated_at TEXT, UNIQUE(license_id, project_id));
           CREATE TABLE pm_cloud_files(id INTEGER PRIMARY KEY AUTOINCREMENT, license_id INT, op_id TEXT, role TEXT, state TEXT DEFAULT 'uploading', share_id TEXT, project_id TEXT, category TEXT, rel_dir TEXT DEFAULT '', name TEXT, size INT, sha256 TEXT, object_key TEXT, part_size INT, cos_upload_id TEXT DEFAULT '', device_id TEXT DEFAULT '', user_id INT DEFAULT 0, account_name TEXT DEFAULT '', landed_name TEXT DEFAULT '', note TEXT DEFAULT '', metered INT DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, ready_at TEXT, landed_at TEXT, deleted_at TEXT, UNIQUE(license_id, op_id));
-          CREATE TABLE pm_scan_shares(license_id INT, share_id TEXT, source_identity TEXT DEFAULT '', active TEXT DEFAULT '', draft TEXT DEFAULT '', expected_files INT DEFAULT 0, touched_at TEXT, PRIMARY KEY(license_id, share_id));
+          CREATE TABLE pm_scan_shares(license_id INT, share_id TEXT, source_identity TEXT DEFAULT '', active TEXT DEFAULT '', draft TEXT DEFAULT '', previous_snapshot TEXT DEFAULT NULL, draft_has_files INTEGER DEFAULT NULL, gc_pending INTEGER NOT NULL DEFAULT 0, gc_file_cursor INTEGER NOT NULL DEFAULT 0, expected_files INT DEFAULT 0, touched_at TEXT, PRIMARY KEY(license_id, share_id));
           CREATE TABLE pm_scan_entries(license_id INT, share_id TEXT, snapshot TEXT, path_hash TEXT, parent_hash TEXT, path TEXT, name TEXT, is_dir INT, file_id INT DEFAULT 0, mtime INT DEFAULT 0, PRIMARY KEY(license_id, share_id, snapshot, path_hash));");
     }
     private function q($sql, $p = []) {
@@ -188,14 +189,135 @@ check($inSnap($s1) === 0, '发布时把留下的那一代删掉');
 $s3 = $beginFull();
 check($s3['previous'] === '', '上一轮已经发布，没有留给核对的上一代');
 $entries($s3['snapshot'], ['a.pdf' => $ra['file_id']]);
+// CS1.0.54 已登记草稿后重启。网站完成 begin 但响应丢失，客户端没能在这份新草稿写入任何一条。
+$active = $s2['snapshot'];
+$download = ['license' => $lic, 'perms' => ['sc1' => ['download' => true]]];
+$denied = ['license' => $lic, 'perms' => ['sc1' => ['download' => false]]];
+$lost = $beginFull();
+check($lost['previous'] === $s3['snapshot'], '第一次换草稿时返回有内容的前一代');
+for ($attempt = 0; $attempt < 3; $attempt++) {
+    $s4 = $beginFull();
+    check($s4['previous'] === $s3['snapshot'], 'begin 回执丢失后重试仍可复用同一份有内容的草稿');
+    check($s4['snapshot'] !== $lost['snapshot'], '每次可信重试使旧 begin 的写入凭据失效');
+    $reject(fn() => $entries($lost['snapshot'], ['a.pdf' => $ra['file_id']]), 'SCAN_CHANGED', '迟到的旧代不得继续写入');
+    $lost = $s4;
+    check($s4['previous'] !== $active && $s4['previous'] !== $s4['snapshot'], '复用来源与当前可写及已发布版本分离');
+    check($reuse($s4['snapshot'], $s4['previous'], [$q(['a.pdf', 1000, $T])])['file_ids'] === [$ra['file_id']], '真实复用接口能取回已登记文件');
+    $reject(fn() => $reuse($s4['snapshot'], $active, [$q(['a.pdf', 1000, $T])]), 'INVALID_INPUT', '已发布版禁止用弱元数据复用');
+    check($svc->scanList($download, ['share_id' => 'sc1'])['snapshot'] === $active, '重试期间用户仍读同一个已发布目录');
+    check((int) $svc->scanDownloadRow($download, $rc['file_id'])['id'] === $rc['file_id'], '前一草稿没有登记的已发布文件仍能下载');
+}
+$reject(fn() => $svc->scanList($denied, ['share_id' => 'sc1']), 'FORBIDDEN', '重试期间仍校验共享目录权限');
+$reject(fn() => $svc->scanDownloadRow($denied, $rc['file_id']), 'FORBIDDEN', '重试期间仍校验已发布下载权限');
+$reject(fn() => $svc->scanBegin($lic, ['share_id' => 'sc1', 'source_identity' => 'D:/other']), 'SOURCE_CHANGED', '重试不能改变根绑定');
+// CS1.0.54 先登记全部目录，再处理文件。目录阶段中断不能顶掉仍有可复用文件的前代。
+$directoryPass = $s4['snapshot'];
+$svc->scanEntries($lic, ['share_id'=>'sc1', 'snapshot'=>$directoryPass, 'entries'=>[
+    ['path'=>'docs', 'is_dir'=>true, 'mtime'=>$T],
+    ['path'=>'docs/archive', 'is_dir'=>true, 'mtime'=>$T],
+]]);
+check($inSnap($directoryPass) === 2, '中断发生前，这份新草稿确实已登记目录');
 $s4 = $beginFull();
+check($s4['previous'] === $s3['snapshot'], '只有目录的草稿不会取代含文件的前代');
+check($reuse($s4['snapshot'], $s4['previous'], [$q(['a.pdf', 1000, $T])])['file_ids'] === [$ra['file_id']], '目录阶段中断后内容命中，不重读本地文件');
 $entries($s4['snapshot'], ['a.pdf' => $ra['file_id']]);
 $s5 = $beginFull();
 check($s5['previous'] === $s4['snapshot'] && $inSnap($s3['snapshot']) === 0 && $inSnap($s4['snapshot']) === 1, '只留一代：上上轮的记录删掉，上一轮的留着');
 check($reuse($s5['snapshot'], $s3['snapshot'], [$q(['a.pdf', 1000, $T])])['file_ids'] === [0], '已经删掉的那一代核对不到');
+// 升级前的共享没有前代指针；同一共享只有一份非空历史草稿时可恢复它。
+$clone = function ($from, $to, $share, $lid) use ($db) {
+    $db->execute('INSERT INTO pm_scan_entries (license_id,share_id,snapshot,path_hash,parent_hash,path,name,is_dir,file_id,mtime)
+        SELECT ?,?,?,path_hash,parent_hash,path,name,is_dir,file_id,mtime FROM pm_scan_entries
+        WHERE license_id=1 AND share_id=? AND snapshot=?', [$lid, $share, $to, 'sc1', $from]);
+};
+$foreign = str_repeat('7', 32);
+$clone($s4['snapshot'], $foreign, 'other-share', 1);
+$clone($s4['snapshot'], $foreign, 'sc1', 9);
+$db->execute("UPDATE pm_scan_shares SET previous_snapshot=NULL,draft_has_files=NULL WHERE license_id=1 AND share_id='sc1'");
+$migrated = $beginFull();
+check($migrated['previous'] === $s4['snapshot'], '无指针的旧共享能恢复同站点、同共享唯一有记录的前代');
+check($inSnap($foreign) === 2, '轮换没有删除其他储存端或共享的相同批次');
+check($reuse($migrated['snapshot'], $foreign, [$q(['a.pdf', 1000, $T])])['file_ids'] === [0], '不可读取其它储存端或共享的记录');
+$shadow = str_repeat('8', 32);
+$clone($s4['snapshot'], $shadow, 'sc1', 1);
+check($inSnap($shadow) === 1, '模拟异步回收尚未清除的真实历史记录');
+check($reuse($migrated['snapshot'], $shadow, [$q(['a.pdf', 1000, $T])])['file_ids'] === [0], '同一共享中仍在库的历史代也不能冒充已指定前代');
+$reject(fn() => $svc->scanCommit($lic, ['share_id'=>'sc1', 'snapshot'=>$shadow, 'entry_count'=>1]), 'SCAN_CHANGED', '不能提交任意历史版本');
+$db->execute("UPDATE pm_scan_shares SET previous_snapshot=NULL WHERE license_id=1 AND share_id='sc1'");
+$ambiguous = $beginFull();
+check($ambiguous['previous'] === '', '无指针且多个候选时，不能猜测用哪个历史快照');
+check($svc->scanList($download, ['share_id'=>'sc1'])['snapshot'] === $active, '迁移时已发布目录仍可用');
+$db->execute("DELETE FROM pm_scan_entries WHERE snapshot=?", [$foreign]);
+
+// 让大草稿成为前代，再写一轮使其失效。生产数据使用相同的复合主键和路径哈希。
+$large = $ambiguous['snapshot'];
+$dirs = 12000;
+$insertDir = $db->pdo->prepare('INSERT INTO pm_scan_entries (license_id,share_id,snapshot,path_hash,parent_hash,path,name,is_dir,file_id,mtime)
+    VALUES (1,?,?,?,?,?,?,1,0,?)');
+$db->beginTransaction();
+for ($n = 0; $n < $dirs; $n++) {
+    $path = "dir-$n";
+    $insertDir->execute(['sc1', $large, hash('sha256', $path), hash('sha256', ''), $path, $path, $T]);
+}
+$db->commit();
+$draftOnly = $upload($large, 'draft-only.pdf', 7, hash('sha256', 'unpublished'));
+$entries($large, ['draft-only.pdf' => $draftOnly['file_id']]);
+$largeCount = $dirs + 1;
+$middle = $beginFull();
+check($middle['previous'] === $large && $inSnap($large) === $largeCount, '仍可用于复用的大草稿完整保留');
+$reject(fn() => $svc->scanDownloadRow($download, $draftOnly['file_id'], true), 'NOT_FOUND', '未发布的文件不能经草稿读取选项提前下载');
+$entries($middle['snapshot'], ['a.pdf' => $ra['file_id']]);
+$current = $beginFull();
+$rest = $inSnap($large);
+check($current['previous'] === $middle['snapshot'] && $rest >= $largeCount - 128 && $rest > 0, '轮换大草稿时前台最多清理 128 条旧记录');
+check($reuse($current['snapshot'], $large, [$q(['draft-only.pdf', 7, $T])])['file_ids'] === [0], '尚未物理回收的旧版本只能由服务端清理，不再用于复用');
+$entries($current['snapshot'], ['b.pdf' => $rb['file_id']]);
+for ($pass = 0; $pass < 6 && $inSnap($large) > 0; $pass++) {
+    $before = $inSnap($large);
+    $svc->sweep();
+    $after = $inSnap($large);
+    check($after < $before && $before - $after <= 8192, '后台保留活动草稿的同时分批消化过期大草稿');
+    check($svc->scanList($download, ['share_id' => 'sc1'])['snapshot'] === $active, '后台清理时已发布目录仍可读');
+    check($inSnap($current['snapshot']) === 1 && $inSnap($middle['snapshot']) === 1, '后台清理保留可写草稿和已绑定前代');
+    check($state($draftOnly['file_id'])['state'] === 'ready', '同步期间未被当前清单登记的文件仍可按内容复用');
+}
+check($inSnap($large) === 0, '持续同步下后台也能最终清完超出一批的旧目录');
 $db->execute("UPDATE pm_scan_shares SET touched_at = ? WHERE share_id = 'sc1'", [date('Y-m-d H:i:s', time() - 73 * 3600)]);
 $svc->sweep();
-check($inSnap($s4['snapshot']) === 0 && $inSnap($s5['snapshot']) === 0 && $db->fetchOne("SELECT draft FROM pm_scan_shares WHERE share_id = 'sc1'")['draft'] === '', '72 小时无动作：草稿和留给核对的那一代一起清掉');
+check($inSnap($middle['snapshot']) === 0 && $inSnap($current['snapshot']) === 0 && $db->fetchOne("SELECT draft FROM pm_scan_shares WHERE share_id = 'sc1'")['draft'] === '', '72 小时无动作：草稿和留给核对的那一代一起清掉');
+check($svc->scanList($download, ['share_id' => 'sc1'])['snapshot'] === $active && (int) $svc->scanDownloadRow($download, $ra['file_id'])['id'] === $ra['file_id'], '草稿过期后已发布版本以及文件仍可下载');
+// 发布后的对象回收要越过同储存端的其他共享和角色，并遍历 ready、uploading 两个范围。
+$fresh = $beginFull()['snapshot'];
+$entries($fresh, ['a.pdf' => $ra['file_id']]);
+$insertObject = $db->pdo->prepare('INSERT INTO pm_cloud_files (license_id,op_id,role,state,share_id,project_id,name,object_key,size,cos_upload_id)
+    VALUES (1,?,?,?,?,?,?,?,0,?)');
+$db->beginTransaction();
+for ($n = 0; $n < 400; $n++) {
+    $id = "cursor-$n";
+    $other = $n % 4 === 0;
+    $keptRole = $n % 4 === 1;
+    $uploading = $n % 4 === 3;
+    $insertObject->execute([$id, $keptRole ? 'mirror' : 'scan', $uploading ? 'uploading' : 'ready',
+        $other ? 'other-share' : 'sc1', $fresh, $id, "dummy/$id", '']);
+}
+$db->commit();
+$svc->scanCommit($lic, ['share_id'=>'sc1', 'snapshot'=>$fresh, 'entry_count'=>1]);
+$left = fn() => (int) $db->fetchOne("SELECT COUNT(*) n FROM pm_cloud_files WHERE op_id LIKE 'cursor-%' AND share_id='sc1' AND role='scan' AND state IN ('ready','uploading')")['n'];
+check($left() >= 200 - 128 && $left() < 200, '发布响应的对象清理有上限');
+$cursor = fn() => (int) $db->fetchOne("SELECT gc_file_cursor FROM pm_scan_shares WHERE license_id=1 AND share_id='sc1'")['gc_file_cursor'];
+$atFirstCommit = $cursor();
+check($atFirstCommit > $ra['file_id'], '首轮已越过当前发布文件的 ID');
+$second = $beginFull()['snapshot'];
+check($cursor() === $atFirstCommit, '开始下一轮不丢失一半的对象回收进度');
+$replacement = $upload($second, 'replacement.pdf', 5, hash('sha256', 'newer'));
+$entries($second, ['replacement.pdf' => $replacement['file_id']]);
+$svc->scanCommit($lic, ['share_id'=>'sc1', 'snapshot'=>$second, 'entry_count'=>1]);
+check($cursor() > $atFirstCommit, '下一次发布从上次的游标继续');
+for ($pass = 0; $pass < 4 && ($left() || $state($ra['file_id'])['state']==='ready'); $pass++) { $svc->sweep(); }
+check($left() === 0, '维护游标最终清理了两个状态的全部孤立对象');
+check(in_array($state($ra['file_id'])['state'], ['deleting','deleted'], true), '走到末尾后回头，清理前半段才被解除引用的对象');
+check((int) $db->fetchOne("SELECT COUNT(*) n FROM pm_cloud_files WHERE op_id LIKE 'cursor-%' AND (share_id='other-share' OR role='mirror') AND state='ready'")['n'] === 200, '遍历不影响无关对象');
+check((int) $svc->scanDownloadRow($download, $replacement['file_id'])['id'] === $replacement['file_id'], '批量回收后新发布版本可正常下载');
 $svc->scanRetain($lic, ['share_id' => 'sc1', 'on' => false]);
 check((int) $db->fetchOne("SELECT COUNT(*) n FROM pm_scan_entries")['n'] === 0, '关闭共享后记录全清');
 

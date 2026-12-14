@@ -11,9 +11,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,8 +24,7 @@ const apiBase = "https://zero.kj1001.top"
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
 
-func dataDir() string  { return filepath.Join(os.Getenv("APPDATA"), "XTBox") }
-func cacheDir() string { return filepath.Join(os.Getenv("LOCALAPPDATA"), "XTBox", "downloads") }
+func dataDir() string { return filepath.Join(os.Getenv("APPDATA"), "XTBox") }
 
 type apiError struct {
 	Code    string
@@ -37,6 +39,24 @@ func isCode(err error, code string) bool {
 }
 
 func userAgent() string { return "XTBox/" + AppVersion }
+
+var websiteSelector = regexp.MustCompile(`^(?:(?:t|need|app)=[a-z0-9_-]{1,32}&?)+$`)
+
+// Use the same allowed destinations as the website's one-time login route.
+func websiteDestination(next string) string {
+	destination, err := url.ParseRequestURI(next)
+	if err != nil || strings.Contains(next, "//") || destination.RawPath != "" ||
+		(destination.RawQuery != "" && !websiteSelector.MatchString(destination.RawQuery)) {
+		return ""
+	}
+	switch destination.Path {
+	case "/user/dashboard", "/user/platform-mall", "/user/storaged-license", "/user/recharge-code",
+		"/user/orders", "/user/networks", "/user/profile", "/user/membership", "/membership":
+		return next
+	default:
+		return ""
+	}
+}
 
 // call 发请求并把 data 解到 out。token 为空时不带 Authorization。
 func call(method, path, token string, body, out any) error {
@@ -134,12 +154,12 @@ func fetchCatalog(token string) (*catalogResp, bool, error) {
 }
 
 // download 带令牌下载安装包到缓存目录，边下边算 sha256，对不上就删掉。
-func download(token string, app catalogApp, p *pkgInfo, progress func(done, total int64)) (string, error) {
+func download(dir, token string, app catalogApp, p *pkgInfo, progress func(done, total int64)) (string, error) {
 	if p == nil || p.URL == "" || p.SHA256 == "" {
 		return "", errors.New("没有下载权限或暂无安装包")
 	}
-	if err := os.MkdirAll(cacheDir(), 0700); err != nil {
-		return "", err
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", fmt.Errorf("无法使用下载目录 %s：%w。请在设置中选择可写目录", dir, err)
 	}
 	req, err := http.NewRequest("GET", apiBase+p.URL, nil)
 	if err != nil {
@@ -149,7 +169,7 @@ func download(token string, app catalogApp, p *pkgInfo, progress func(done, tota
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
+	resp, err := (&http.Client{Transport: httpClient.Transport, Timeout: 30 * time.Minute}).Do(req)
 	if err != nil {
 		return "", errors.New("下载失败，请检查网络")
 	}
@@ -168,13 +188,13 @@ func download(token string, app catalogApp, p *pkgInfo, progress func(done, tota
 	if app.Kind == "msi" {
 		ext = ".msi"
 	}
-	name := app.Key + "-" + safeName(p.Version) + ext
-	final := filepath.Join(cacheDir(), name)
-	tmp := final + ".part"
-	f, err := os.Create(tmp)
+	f, err := os.CreateTemp(dir, safeName(app.Key)+"-"+safeName(p.Version)+"-*"+ext+".part")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("无法写入下载目录 %s：%w。请在设置中选择可写目录", dir, err)
 	}
+	tmp := f.Name()
+	final := strings.TrimSuffix(tmp, ".part")
+	defer os.Remove(tmp)
 	total := resp.ContentLength
 	if total <= 0 {
 		total = p.Size
@@ -187,7 +207,6 @@ func download(token string, app catalogApp, p *pkgInfo, progress func(done, tota
 		if n > 0 {
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				f.Close()
-				os.Remove(tmp)
 				return "", werr
 			}
 			h.Write(buf[:n])
@@ -199,21 +218,16 @@ func download(token string, app catalogApp, p *pkgInfo, progress func(done, tota
 		}
 		if rerr != nil {
 			f.Close()
-			os.Remove(tmp)
 			return "", errors.New("下载中断，请重试")
 		}
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
 		return "", err
 	}
 	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), p.SHA256) {
-		os.Remove(tmp)
 		return "", errors.New("安装包校验失败（下载损坏或被篡改），已丢弃，请重试")
 	}
-	os.Remove(final)
 	if err := os.Rename(tmp, final); err != nil {
-		os.Remove(tmp)
 		return "", err
 	}
 	return final, nil
@@ -230,7 +244,9 @@ func safeName(s string) string {
 
 // settings 本机记住的选择：每个软件用正式版还是测试版。
 type settings struct {
-	Channels map[string]string `json:"channels"`
+	DownloadDir string            `json:"downloadDir,omitempty"`
+	InstallDir  string            `json:"installDir,omitempty"`
+	Channels    map[string]string `json:"channels"`
 	// DupKept 装了两个版本、用户选了「保留」的软件 → 当时的版本组合（DupView.Sig）
 	DupKept map[string]string `json:"dupKept"`
 	// PortableKept 绿色版自启、用户选了「保留」的软件 → 当时的绿色版路径（PortableView.Sig）
@@ -238,6 +254,8 @@ type settings struct {
 }
 
 func settingsPath() string { return filepath.Join(dataDir(), "settings.json") }
+
+var settingsMu sync.Mutex
 
 func loadSettings() settings {
 	var s settings
@@ -256,8 +274,23 @@ func loadSettings() settings {
 	return s
 }
 
-func saveSettings(s settings) {
+func changeSettings(change func(*settings)) error {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	s := loadSettings()
+	change(&s)
 	b, _ := json.MarshalIndent(s, "", "  ")
-	_ = os.MkdirAll(dataDir(), 0700)
-	_ = os.WriteFile(settingsPath(), b, 0600)
+	if err := os.MkdirAll(dataDir(), 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dataDir(), "settings-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(b)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), settingsPath())
 }

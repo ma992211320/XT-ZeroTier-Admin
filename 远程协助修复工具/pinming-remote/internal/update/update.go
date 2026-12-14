@@ -29,6 +29,7 @@ type Info struct {
 // apiResp 面板 GET /api/assist/latest 的返回体。
 type apiResp struct {
 	Success        bool   `json:"success"`
+	Channel        string `json:"channel"`
 	Version        string `json:"version"`
 	Setup          *Info  `json:"setup"`
 	Portable       *Info  `json:"portable"`
@@ -128,6 +129,25 @@ func Check(apiBase, channel, current string, timeout time.Duration) (*Info, erro
 		return nil, nil
 	}
 	if CompareVersions(info.Version, current) <= 0 {
+		return nil, nil
+	}
+	return info, nil
+}
+
+// CheckXTBox requires an explicit release channel, even for beta builds with numeric versions.
+func CheckXTBox(apiBase, channel, current string, timeout time.Duration) (*Info, error) {
+	if channel != "stable" && channel != "beta" {
+		return nil, fmt.Errorf("无效的 XT盒子更新通道：%s", channel)
+	}
+	body, err := fetchManifestQuery(apiBase, timeout, "?app=xtbox&channel="+channel)
+	if err != nil {
+		return nil, err
+	}
+	if body.Channel != channel {
+		return nil, fmt.Errorf("更新清单的通道与当前版本不一致")
+	}
+	info := body.Setup
+	if info == nil || info.URL == "" || info.SHA256 == "" || CompareVersions(info.Version, current) <= 0 {
 		return nil, nil
 	}
 	return info, nil

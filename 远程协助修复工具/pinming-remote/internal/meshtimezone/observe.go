@@ -2,9 +2,11 @@ package meshtimezone
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"pinming-remote/internal/meshpreflight"
@@ -16,7 +18,45 @@ type Observation struct {
 	IP         string    `json:"ip"`
 	Country    string    `json:"country"`
 	Source     string    `json:"source"`
+	IANA       string    `json:"iana,omitempty"`
 	ObservedAt time.Time `json:"observedAt"`
+}
+
+const geoURL = "https://api.ip.sb/geoip"
+
+// Locate fills the time zone for a multi-zone country. The geolocation
+// endpoint must see the same public address as the exit probe.
+func Locate(ctx context.Context, client *http.Client, observed Observation) (Observation, error) {
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, geoURL, nil)
+	if err != nil {
+		return observed, err
+	}
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "XTMeshHelper-TimeZone/1.0")
+	resp, err := c.Do(req)
+	if err != nil {
+		return observed, fmt.Errorf("美国出口时区定位请求失败")
+	}
+	defer resp.Body.Close()
+	var value struct {
+		IP      string `json:"ip"`
+		Country string `json:"country_code"`
+		IANA    string `json:"timezone"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8193))
+	if resp.StatusCode != http.StatusOK || err != nil || len(raw) > 8192 || json.Unmarshal(raw, &value) != nil {
+		return observed, fmt.Errorf("美国出口时区定位服务未返回有效结果")
+	}
+	ip, err := netip.ParseAddr(value.IP)
+	if err != nil || ip.Unmap().String() != observed.IP || value.Country != observed.Country {
+		return observed, fmt.Errorf("时区定位和出口检测看到的公网 IP 或国家不同，保留当前时区")
+	}
+	observed.IANA = value.IANA
+	observed.Source = geoURL
+	return observed, nil
 }
 
 var observationURLs = []string{
